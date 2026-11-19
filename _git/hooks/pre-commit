@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+RAG_BIN="${RAG_BIN:-rag}"
+
+if ! command -v "$RAG_BIN" >/dev/null 2>&1; then
+    # fallback: go run
+    exec go run "$REPO_ROOT/cmd/rag" index --changed --repo "$REPO_ROOT"
+fi
+
+exec "$RAG_BIN" index --changed --repo "$REPO_ROOT"
