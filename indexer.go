@@ -84,7 +84,7 @@ func indexFullRepository(
 		opts.RepoPath,
 		registry,
 		documentloaders.WithBatchSize(opts.BatchSize),
-		documentloaders.WithIncludeExts([]string{".go"}),
+		documentloaders.WithIncludeExts([]string{".go",".md"}),
 	)
 	if err != nil {
 		return fmt.Errorf("create git loader: %w", err)
