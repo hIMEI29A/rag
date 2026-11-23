@@ -1,3 +1,46 @@
+// Package main implements a RAG (Retrieval-Augmented Generation) CLI utility
+// that indexes a local git repository into a Qdrant vector database using
+// HuggingFace embeddings, and performs semantic search over the indexed
+// chunks. It is designed to back OpenCode coding sessions with project-aware
+// context and is invoked both manually and from a git pre-commit hook.
+//
+// # Commands
+//
+//	rag index [flags]   — load the repository, split it into chunks, and upsert
+//	                      them into Qdrant. Flags:
+//                          --changed only staged files are reindexed;
+//                          --recreate the collection is dropped and rebuilt from scratch.
+//	rag search [flags] <query>
+//	                    — embed the query and return the top-K most similar
+//	                      chunks from Qdrant, including their source paths.
+//
+// # Environment
+//
+// The utility reads the following environment variables:
+//
+//	QDRANT_HOST       — Qdrant endpoint, e.g. https://xxx.cloud.qdrant.io:6333
+//	                    (scheme is added automatically if missing).
+//	QDRANT_API_KEY    — API key for Qdrant Cloud.
+//	QDRANT_COLLECTION — collection name (default: "project_code").
+//	HF_TOKEN          — HuggingFace API token used to call the inference API.
+//
+// # Embeddings
+//
+// All embeddings are produced by sentence-transformers/all-MiniLM-L6-v2
+// via the HuggingFace Inference API. The same model must be used by any
+// client that queries the collection (for example, the mcp-server-qdrant
+// MCP server plugged into OpenCode), otherwise query and document vectors
+// will live in different spaces.
+//
+// # Git pre-commit hook
+//
+// Install .git/hooks/pre-commit to keep the index fresh. The hook calls
+//
+//	rag index --changed --repo "$(git rev-parse --show-toplevel)"
+//
+// which reindexes only the files staged for the current commit, deleting
+// their previous chunks from Qdrant first so the collection never
+// accumulates stale content.
 package main
 
 import (
@@ -79,8 +122,11 @@ func run(logger *slog.Logger, args []string) error {
 		return cmdIndex(ctx, store, logger, args[1:])
 	case "search":
 		return cmdSearch(ctx, store, logger, args[1:])
+	case "help":
+		return usage()
 	default:
-		return fmt.Errorf("unknown command %q", args[0])
+//		return fmt.Errorf("unknown command %q", args[0])
+		return usage()
 	}
 }
 
@@ -139,6 +185,11 @@ func cmdSearch(ctx context.Context, store vectorstores.VectorStore, logger *slog
 		fmt.Printf("--- result %d (source: %s) ---\n%s\n\n", i+1, source, doc.PageContent)
 	}
 
+	return nil
+}
+
+func usage() error {
+	fmt.Println(usageText)
 	return nil
 }
 

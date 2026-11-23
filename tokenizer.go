@@ -9,15 +9,13 @@ import (
 	"github.com/sevigo/goframe/textsplitter"
 )
 
-// heuristicTokenizer — реализация textsplitter.Tokenizer на основе эвристик.
-// Для кода средняя длина токена ~3–4 символа; для текста — ~4 символа.
-// Значения консервативны, чтобы чанки гарантированно помещались в контекст.
+// heuristicTokenizer — an implementation of [textsplitter.Tokenizer] based on heuristics.
 type heuristicTokenizer struct {
 	charsPerToken float64
 }
 
-// NewHeuristicTokenizer создаёт токенизатор с указанным соотношением символов/токенов.
-// Если передать 0, используется значение по умолчанию 3.5.
+// NewHeuristicTokenizer creates a tokenizer with the specified character-to-token ratio.
+// If 0 is passed, a default value of 3.5 is used.
 func NewHeuristicTokenizer(charsPerToken float64) *heuristicTokenizer {
 	if charsPerToken <= 0 {
 		charsPerToken = 3.5
@@ -53,11 +51,11 @@ func (t *heuristicTokenizer) SplitTextByTokens(
 		maxChars = 1
 	}
 
-	// Режем по границам предложений/строк, чтобы не рвать код посередине идентификатора.
+	// We split at sentence/line boundaries to avoid breaking code in the middle of an identifier.
 	var chunks []string
 	for len(text) > maxChars {
 		cut := maxChars
-		// Ищем последний перенос строки или точку с запятой/фигурную скобку в пределах лимита.
+		// Look for the last newline, semicolon, or curly brace within the limit.
 		if idx := strings.LastIndexAny(text[:maxChars], "\n;{}"); idx > maxChars/2 {
 			cut = idx + 1
 		}
@@ -71,17 +69,17 @@ func (t *heuristicTokenizer) SplitTextByTokens(
 }
 
 func (t *heuristicTokenizer) GetRecommendedChunkSize(_ context.Context, _ string) int {
-	// Типичный безопасный размер чанка для RAG по коду.
+	// A typical safe chunk size for RAG on code.
 	return 512
 }
 
 func (t *heuristicTokenizer) GetOptimalOverlapTokens(_ context.Context, _ string) int {
-	// 10–15% от размера чанка.
+	// 10–15% of chunk size.
 	return 64
 }
 
 func (t *heuristicTokenizer) GetMaxContextWindow(_ context.Context, _ string) int {
-	// Консервативное значение по умолчанию; при необходимости замените на реальное для вашей LLM.
+	// A conservative default value; replace with the actual value for your LLM if necessary.
 	return 8192
 }
 
@@ -89,7 +87,7 @@ func (t *heuristicTokenizer) estimate(text string) int {
 	if text == "" {
 		return 0
 	}
-	// Грубая оценка: длина в рунах / charsPerToken.
+	// Rough estimate: length in runes / charsPerToken.
 	runes := utf8.RuneCountInString(text)
 	tokens := int(float64(runes) / t.charsPerToken)
 	if tokens < 1 {

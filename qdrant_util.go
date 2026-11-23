@@ -1,3 +1,26 @@
+// qdrant_util.go contains low-level helpers that talk to Qdrant's REST API
+// directly, bypassing the sevigo/goframe vectorstore wrapper.
+//
+// The goframe qdrant store exposes only document-oriented operations
+// (AddDocuments, SimilaritySearch, etc.) and does not surface point-level
+// deletion or collection management. Two operations are needed by the
+// indexer that fall outside that surface:
+//
+//   - deletePointsBySource removes all points whose payload "source"
+//     matches a given relative file path. This is used by incremental
+//     reindexing (rag index --changed) so that re-committing a modified
+//     file replaces its old chunks instead of appending duplicates.
+//
+//   - deleteCollection drops the entire collection. This is used by
+//     rag index --recreate to perform a clean rebuild.
+//
+// Both helpers use net/http with a short timeout and honour the QDRANT_HOST
+// (base URL) and QDRANT_API_KEY (api-key header) environment variables,
+// matching the conventions of the rest of the package. They return nil on
+// a 404 from deleteCollection so that --recreate is idempotent on a fresh
+// cluster. Keep these helpers thin: any richer filtering logic belongs in
+// the indexer, and if goframe ever exposes these operations natively these
+// functions should be replaced by the upstream API.
 package main
 
 import (
