@@ -30,6 +30,7 @@ import (
 
 type ingestOptions struct {
 	Paths         []string
+	Collection    string
 	DocType       string // "" = infer from the file type
 	Replace       bool
 	BatchSize     int
@@ -85,7 +86,7 @@ func ingestPaths(
 		}
 
 		if opts.Replace {
-			if err := deletePointsBySource(ctx, qdrantBaseURL, qdrantAPIKey, collectionName, source); err != nil {
+			if err := deletePointsBySource(ctx, qdrantBaseURL, qdrantAPIKey, opts.Collection, source); err != nil {
 				logger.Warn("delete old points failed", "path", source, "err", err)
 			}
 		}

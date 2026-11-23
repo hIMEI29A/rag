@@ -19,7 +19,7 @@
 //	EMBED_QUERY_PREFIX — query-only prompt (default the mxbai retrieval prompt)
 //	QDRANT_HOST        — Qdrant endpoint (required; scheme added if missing)
 //	QDRANT_API_KEY     — API key for Qdrant Cloud
-//	QDRANT_COLLECTION  — target collection (default "library")
+//	QDRANT_COLLECTION  — default collection (overridden by --collection)
 //	CHUNK_TOKENS       — max chunk size in tokens (default 512)
 //	CHUNK_OVERLAP_TOKENS — overlap between chunks in tokens (default 64)
 package main
@@ -40,9 +40,8 @@ import (
 )
 
 var (
-	qdrantBaseURL  string
-	qdrantAPIKey   string
-	collectionName string
+	qdrantBaseURL string
+	qdrantAPIKey  string
 )
 
 func main() {
@@ -69,12 +68,22 @@ func run(logger *slog.Logger, args []string) error {
 		return usage()
 	}
 
+	// Subcommand help must not require a running embedding backend.
+	if wantsHelp(args[1:]) {
+		switch args[0] {
+		case "ingest":
+			fs, _ := newIngestFlags()
+			return ignoreErrHelp(fs.Parse(args[1:]))
+		case "search":
+			fs, _ := newSearchFlags()
+			return ignoreErrHelp(fs.Parse(args[1:]))
+		}
+	}
+
 	ctx := context.Background()
 
 	qdrantBaseURL = normalizeQdrantURL(os.Getenv("QDRANT_HOST"))
 	qdrantAPIKey = os.Getenv("QDRANT_API_KEY")
-	collectionName = getenvDefault("QDRANT_COLLECTION", "library")
-
 	if qdrantBaseURL == "" {
 		return fmt.Errorf("QDRANT_HOST is required")
 	}
@@ -96,30 +105,41 @@ func run(logger *slog.Logger, args []string) error {
 		return fmt.Errorf("parse QDRANT_HOST: %w", err)
 	}
 
-	store, err := NewVectorStore(collectionName, logger, embedder, *qURL, qdrantAPIKey)
-	if err != nil {
-		return fmt.Errorf("init qdrant store: %w", err)
-	}
-
 	switch args[0] {
 	case "ingest":
-		return cmdIngest(ctx, store, logger, args[1:])
+		return cmdIngest(ctx, logger, embedder, *qURL, args[1:])
 	case "search":
-		return cmdSearch(ctx, store, args[1:])
+		return cmdSearch(ctx, embedder, *qURL, args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		return usage()
 	}
 }
 
-func cmdIngest(ctx context.Context, store vectorstores.VectorStore, logger *slog.Logger, args []string) error {
-	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
-	docType := fs.String("doc-type", "", "override doc_type for all files: book|doc")
-	replace := fs.Bool("replace", true, "delete existing points for each source before re-adding")
-	batchSize := fs.Int("batch-size", 32, "documents per upsert batch")
-	chunkTokens := fs.Int("chunk-tokens", envInt("CHUNK_TOKENS", 512), "max chunk size in tokens")
-	overlap := fs.Int("chunk-overlap", envInt("CHUNK_OVERLAP_TOKENS", 64), "overlap between chunks in tokens")
+// ingestFlags holds the parsed ingest flags.
+type ingestFlags struct {
+	collection  *string
+	docType     *string
+	replace     *bool
+	batchSize   *int
+	chunkTokens *int
+	overlap     *int
+}
 
+func newIngestFlags() (*flag.FlagSet, *ingestFlags) {
+	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
+	f := &ingestFlags{}
+	f.collection = fs.String("collection", defaultCollectionName(), "Qdrant collection name")
+	f.docType = fs.String("doc-type", "", "override doc_type for all files: book|doc")
+	f.replace = fs.Bool("replace", true, "delete existing points for each source before re-adding")
+	f.batchSize = fs.Int("batch-size", 32, "documents per upsert batch")
+	f.chunkTokens = fs.Int("chunk-tokens", envInt("CHUNK_TOKENS", 512), "max chunk size in tokens")
+	f.overlap = fs.Int("chunk-overlap", envInt("CHUNK_OVERLAP_TOKENS", 64), "overlap between chunks in tokens")
+	return fs, f
+}
+
+func cmdIngest(ctx context.Context, logger *slog.Logger, embedder *LlamaCppEmbedder, qURL url.URL, args []string) error {
+	fs, f := newIngestFlags()
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -128,22 +148,41 @@ func cmdIngest(ctx context.Context, store vectorstores.VectorStore, logger *slog
 		return fmt.Errorf("usage: rag ingest [flags] <path...>")
 	}
 
+	store, err := NewVectorStore(*f.collection, logger, embedder, qURL, qdrantAPIKey)
+	if err != nil {
+		return fmt.Errorf("init qdrant store: %w", err)
+	}
+
 	tok := NewHeuristicTokenizer(4.0) // ~4 chars/token for English
 	return ingestPaths(ctx, store, logger, tok, ingestOptions{
 		Paths:         paths,
-		DocType:       *docType,
-		Replace:       *replace,
-		BatchSize:     *batchSize,
-		ChunkTokens:   *chunkTokens,
-		OverlapTokens: *overlap,
+		Collection:    *f.collection,
+		DocType:       *f.docType,
+		Replace:       *f.replace,
+		BatchSize:     *f.batchSize,
+		ChunkTokens:   *f.chunkTokens,
+		OverlapTokens: *f.overlap,
 	})
 }
 
-func cmdSearch(ctx context.Context, store vectorstores.VectorStore, args []string) error {
-	fs := flag.NewFlagSet("search", flag.ContinueOnError)
-	limit := fs.Int("limit", 5, "number of results")
-	docType := fs.String("doc-type", "", "restrict results to a doc_type: book|doc")
+// searchFlags holds the parsed search flags.
+type searchFlags struct {
+	collection *string
+	limit      *int
+	docType    *string
+}
 
+func newSearchFlags() (*flag.FlagSet, *searchFlags) {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	f := &searchFlags{}
+	f.collection = fs.String("collection", defaultCollectionName(), "Qdrant collection name")
+	f.limit = fs.Int("limit", 5, "number of results")
+	f.docType = fs.String("doc-type", "", "restrict results to a doc_type: book|doc")
+	return fs, f
+}
+
+func cmdSearch(ctx context.Context, embedder *LlamaCppEmbedder, qURL url.URL, args []string) error {
+	fs, f := newSearchFlags()
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -152,12 +191,17 @@ func cmdSearch(ctx context.Context, store vectorstores.VectorStore, args []strin
 		return fmt.Errorf("usage: rag search [flags] <query>")
 	}
 
-	var opts []vectorstores.Option
-	if *docType != "" {
-		opts = append(opts, vectorstores.WithFilters(map[string]any{"doc_type": *docType}))
+	store, err := NewVectorStore(*f.collection, slog.Default(), embedder, qURL, qdrantAPIKey)
+	if err != nil {
+		return fmt.Errorf("init qdrant store: %w", err)
 	}
 
-	docs, err := searchSimilar(ctx, store, query, *limit, opts...)
+	var opts []vectorstores.Option
+	if *f.docType != "" {
+		opts = append(opts, vectorstores.WithFilters(map[string]any{"doc_type": *f.docType}))
+	}
+
+	docs, err := searchSimilar(ctx, store, query, *f.limit, opts...)
 	if err != nil {
 		return err
 	}
@@ -168,6 +212,23 @@ func cmdSearch(ctx context.Context, store vectorstores.VectorStore, args []strin
 	return nil
 }
 
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+// ignoreErrHelp treats flag.ErrHelp (raised by -h) as success.
+func ignoreErrHelp(err error) error {
+	if err == flag.ErrHelp {
+		return nil
+	}
+	return err
+}
+
 func resultHeader(doc schema.Document) string {
 	field := func(key string) string {
 		if v, ok := doc.Metadata[key]; ok {
@@ -176,20 +237,10 @@ func resultHeader(doc schema.Document) string {
 		return ""
 	}
 	parts := []string{}
-	if v := field("source"); v != "" {
-		parts = append(parts, "source: "+v)
-	}
-	if v := field("title"); v != "" {
-		parts = append(parts, "title: "+v)
-	}
-	if v := field("doc_type"); v != "" {
-		parts = append(parts, "doc_type: "+v)
-	}
-	if v := field("author"); v != "" {
-		parts = append(parts, "author: "+v)
-	}
-	if v := field("chunk_index"); v != "" {
-		parts = append(parts, "chunk: "+v)
+	for _, key := range []string{"source", "title", "doc_type", "author", "chunk_index"} {
+		if v := field(key); v != "" {
+			parts = append(parts, key+": "+v)
+		}
 	}
 	return strings.Join(parts, " | ")
 }
@@ -197,6 +248,10 @@ func resultHeader(doc schema.Document) string {
 func usage() error {
 	fmt.Print(usageText)
 	return nil
+}
+
+func defaultCollectionName() string {
+	return getenvDefault("QDRANT_COLLECTION", "library")
 }
 
 func normalizeQdrantURL(raw string) string {

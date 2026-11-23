@@ -60,11 +60,11 @@ go install ./...     # installs the `rag` binary
 ## Usage
 
 ```bash
-rag ingest ~/library/books            # whole directories
-rag ingest --doc-type doc ./docs      # force doc_type for a tree
-rag ingest ./book.epub                # single file
+rag ingest --collection library ~/library/books   # whole directories
+rag ingest --collection library --doc-type doc ./docs
+rag ingest ./book.epub                             # single file
 
-rag search "how does the protagonist change"
+rag search --collection library "how does the protagonist change"
 rag search --doc-type doc "how to configure the client"
 rag search --limit 10 "binary quantization"
 ```
@@ -80,7 +80,7 @@ Supported formats: `.txt`, `.md`, `.epub`, `.fb2`.
 | `EMBED_QUERY_PREFIX` | mxbai retrieval prompt | prompt prepended to queries only |
 | `QDRANT_HOST` | — (required) | Qdrant endpoint (scheme added if missing) |
 | `QDRANT_API_KEY` | — | API key for Qdrant Cloud |
-| `QDRANT_COLLECTION` | `library` | target collection |
+| `QDRANT_COLLECTION` | `library` | default collection (overridden by `--collection`) |
 | `CHUNK_TOKENS` | `512` | max chunk size in tokens |
 | `CHUNK_OVERLAP_TOKENS` | `64` | overlap between chunks in tokens |
 

@@ -67,6 +67,9 @@ go build ./... && go test ./... && go vet ./...
   `chunk_index`, `content_hash`, `id`.
 - `doc_type` is inferred (`.epub/.fb2` → `book`, `.txt/.md` → `doc`) and can be
   forced with `--doc-type`. `search --doc-type` filters on it.
+- The collection is chosen with `--collection` (falls back to
+  `QDRANT_COLLECTION`, then `library`). Do not reuse a collection whose vector
+  dimension differs from the current embedder.
 
 ## Documentation debt / notes
 

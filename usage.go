@@ -28,7 +28,8 @@ ENVIRONMENT
   QDRANT_HOST           Qdrant endpoint (required). The "https://" scheme is
                         added automatically if missing.
   QDRANT_API_KEY        API key for Qdrant Cloud.
-  QDRANT_COLLECTION     Target collection name (default "library").
+  QDRANT_COLLECTION     Default collection name when --collection is not given
+                        (default "library").
   CHUNK_TOKENS          Max chunk size in tokens (default 512).
   CHUNK_OVERLAP_TOKENS  Overlap between chunks in tokens (default 64).
 
@@ -40,16 +41,17 @@ COMMAND: rag ingest
   first, so shrinking a file leaves no stale chunks.
 
   Flags:
-    --doc-type string     Override doc_type for every file (book|doc).
-                          Default is inferred: .epub/.fb2 -> book, .txt/.md -> doc.
-    --replace             Delete existing points per source first (default true).
-    --batch-size int      Documents per upsert batch (default 32).
-    --chunk-tokens int    Max chunk size in tokens (default 512).
-    --chunk-overlap int   Overlap between chunks in tokens (default 64).
+    --collection string    Qdrant collection name (default: QDRANT_COLLECTION or "library").
+    --doc-type string      Override doc_type for every file (book|doc).
+                           Default is inferred: .epub/.fb2 -> book, .txt/.md -> doc.
+    --replace              Delete existing points per source first (default true).
+    --batch-size int       Documents per upsert batch (default 32).
+    --chunk-tokens int     Max chunk size in tokens (default 512).
+    --chunk-overlap int    Overlap between chunks in tokens (default 64).
 
   Examples:
     rag ingest ~/library/books
-    rag ingest --doc-type doc ./docs
+    rag ingest --collection library --doc-type doc ./docs
     rag ingest --chunk-tokens 800 --chunk-overlap 100 ./books/novel.epub
 
 COMMAND: rag search
@@ -58,8 +60,9 @@ COMMAND: rag search
   the top-K most similar chunks, printing each chunk with its metadata.
 
   Flags:
-    --limit int           Number of results (default 5).
-    --doc-type string     Restrict to a doc_type (book|doc).
+    --collection string    Qdrant collection name (default: QDRANT_COLLECTION or "library").
+    --limit int            Number of results (default 5).
+    --doc-type string      Restrict to a doc_type (book|doc).
 
   Arguments:
     <query>               Free-form natural language query (positional args joined).
