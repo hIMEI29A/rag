@@ -12,10 +12,10 @@ import (
 
 	"github.com/sevigo/goframe/documentloaders"
 	"github.com/sevigo/goframe/parsers"
-	"github.com/sevigo/goframe/vectorstores/qdrant"
 	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/textsplitter"
 	"github.com/sevigo/goframe/vectorstores"
+	"github.com/sevigo/goframe/vectorstores/qdrant"
 )
 
 type indexOptions struct {
@@ -84,7 +84,7 @@ func indexFullRepository(
 		opts.RepoPath,
 		registry,
 		documentloaders.WithBatchSize(opts.BatchSize),
-		documentloaders.WithIncludeExts([]string{".go",".md",".json",".yaml",".yml"}),
+		documentloaders.WithIncludeExts([]string{".go", ".md", ".json", ".yaml", ".yml"}),
 	)
 	if err != nil {
 		return fmt.Errorf("create git loader: %w", err)

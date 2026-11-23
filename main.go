@@ -6,13 +6,13 @@
 //
 // # Commands
 //
-//	rag index [flags]   — load the repository, split it into chunks, and upsert
-//	                      them into Qdrant. Flags:
-//                          --changed only staged files are reindexed;
-//                          --recreate the collection is dropped and rebuilt from scratch.
-//	rag search [flags] <query>
-//	                    — embed the query and return the top-K most similar
-//	                      chunks from Qdrant, including their source paths.
+//		rag index [flags]   — load the repository, split it into chunks, and upsert
+//		                      them into Qdrant. Flags:
+//	                         --changed only staged files are reindexed;
+//	                         --recreate the collection is dropped and rebuilt from scratch.
+//		rag search [flags] <query>
+//		                    — embed the query and return the top-K most similar
+//		                      chunks from Qdrant, including their source paths.
 //
 // # Environment
 //
@@ -112,7 +112,7 @@ func run(logger *slog.Logger, args []string) error {
 		return fmt.Errorf("parse QDRANT_HOST: %w", err)
 	}
 
-	store, err := NewVectorStore(collectionName, logger, embedder, qURL.String(), qdrantAPIKey)
+	store, err := NewVectorStore(collectionName, logger, embedder, *qURL, qdrantAPIKey)
 	if err != nil {
 		return fmt.Errorf("init qdrant store: %w", err)
 	}
@@ -125,7 +125,7 @@ func run(logger *slog.Logger, args []string) error {
 	case "help":
 		return usage()
 	default:
-//		return fmt.Errorf("unknown command %q", args[0])
+		//		return fmt.Errorf("unknown command %q", args[0])
 		return usage()
 	}
 }
@@ -189,7 +189,7 @@ func cmdSearch(ctx context.Context, store vectorstores.VectorStore, logger *slog
 }
 
 func usage() error {
-	fmt.Println(usageText)
+	fmt.Print(usageText)
 	return nil
 }
 
@@ -220,5 +220,3 @@ func getenvDefault(key, def string) string {
 	}
 	return def
 }
-
-
