@@ -29,3 +29,5 @@ credentials.json
 notes/
 bin/
 rag
+# pnpm noise
+.pnpm-debug.log
