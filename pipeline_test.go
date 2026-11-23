@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +104,66 @@ func TestExtractFB2(t *testing.T) {
 		t.Errorf("author = %q, want Jane Doe", doc.Author)
 	}
 	for _, want := range []string{"Chapter One", "The first paragraph.", "The second paragraph."} {
+		if !strings.Contains(doc.Text, want) {
+			t.Errorf("text missing %q: %q", want, doc.Text)
+		}
+	}
+}
+
+func TestExtractEPUB(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "book.epub")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mimetype", "application/epub+zip")
+	write("META-INF/container.xml", `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`)
+	write("OEBPS/content.opf", `<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>EPUB Title</dc:title>
+    <dc:creator>Author Name</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`)
+	write("OEBPS/chapter1.xhtml", `<html><head><title>x</title></head>
+<body><h1>Chapter 1</h1><p>Hello EPUB world.</p></body></html>`)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := extractFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.DocType != "book" {
+		t.Errorf("doc_type = %q, want book", doc.DocType)
+	}
+	if doc.Title != "EPUB Title" {
+		t.Errorf("title = %q, want EPUB Title", doc.Title)
+	}
+	if doc.Author != "Author Name" {
+		t.Errorf("author = %q, want Author Name", doc.Author)
+	}
+	for _, want := range []string{"Chapter 1", "Hello EPUB world."} {
 		if !strings.Contains(doc.Text, want) {
 			t.Errorf("text missing %q: %q", want, doc.Text)
 		}
