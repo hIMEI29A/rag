@@ -1,0 +1,243 @@
+// ingest.go implements `rag ingest`: it walks the given files/directories,
+// extracts text (.txt/.md/.epub/.fb2), chunks it, and upserts the chunks into a
+// single Qdrant collection with rich metadata.
+//
+// Point IDs are deterministic (UUIDv5 of "source#chunk_index"), so re-ingesting
+// the same file overwrites its chunks instead of duplicating them. With
+// --replace (the default) the file's existing points are also deleted first, so
+// shrinking a file cannot leave stale chunks behind.
+package main
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/sevigo/goframe/schema"
+	"github.com/sevigo/goframe/vectorstores"
+	"github.com/sevigo/goframe/vectorstores/qdrant"
+)
+
+type ingestOptions struct {
+	Paths         []string
+	DocType       string // "" = infer from the file type
+	Replace       bool
+	BatchSize     int
+	ChunkTokens   int
+	OverlapTokens int
+}
+
+func ingestPaths(
+	ctx context.Context,
+	store vectorstores.VectorStore,
+	logger *slog.Logger,
+	tok *heuristicTokenizer,
+	opts ingestOptions,
+) error {
+	files, err := collectFiles(opts.Paths)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		logger.Warn("no supported files found")
+		return nil
+	}
+	sort.Strings(files)
+	logger.Info("ingesting",
+		"files", len(files),
+		"chunk_tokens", opts.ChunkTokens,
+		"overlap_tokens", opts.OverlapTokens,
+		"replace", opts.Replace,
+	)
+
+	var totalChunks, indexed int
+	for _, p := range files {
+		doc, err := extractFile(p)
+		if err != nil {
+			logger.Warn("skip file", "path", p, "err", err)
+			continue
+		}
+		source := filepath.ToSlash(filepath.Clean(p))
+
+		docType := doc.DocType
+		if opts.DocType != "" {
+			docType = opts.DocType
+		}
+
+		chunks := chunkDocument(doc.Text, chunkOptions{
+			MaxTokens:     opts.ChunkTokens,
+			OverlapTokens: opts.OverlapTokens,
+			Markdown:      strings.EqualFold(filepath.Ext(p), ".md"),
+		}, tok)
+		if len(chunks) == 0 {
+			logger.Warn("no text extracted", "path", source)
+			continue
+		}
+
+		if opts.Replace {
+			if err := deletePointsBySource(ctx, qdrantBaseURL, qdrantAPIKey, collectionName, source); err != nil {
+				logger.Warn("delete old points failed", "path", source, "err", err)
+			}
+		}
+
+		docs := make([]schema.Document, 0, len(chunks))
+		for i, c := range chunks {
+			id := uuid.NewSHA1(uuid.NameSpaceURL, []byte(source+"#"+strconv.Itoa(i))).String()
+			meta := map[string]any{
+				"id":           id,
+				"source":       source,
+				"doc_type":     docType,
+				"title":        doc.Title,
+				"chunk_index":  i,
+				"content_hash": hashString(c),
+			}
+			if doc.Author != "" {
+				meta["author"] = doc.Author
+			}
+			docs = append(docs, schema.NewDocument(c, meta))
+		}
+
+		if err := addDocumentsBatched(ctx, store, logger, docs, opts.BatchSize); err != nil {
+			return fmt.Errorf("index %s: %w", source, err)
+		}
+		totalChunks += len(docs)
+		indexed++
+		logger.Info("indexed",
+			"path", source,
+			"doc_type", docType,
+			"title", doc.Title,
+			"chunks", len(docs),
+		)
+	}
+
+	logger.Info("ingest finished", "files", indexed, "chunks", totalChunks)
+	return nil
+}
+
+func collectFiles(paths []string) ([]string, error) {
+	seen := make(map[string]bool)
+	var files []string
+
+	add := func(p string) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
+		if seen[abs] {
+			return
+		}
+		seen[abs] = true
+		files = append(files, p)
+	}
+
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			if !isSupported(p) {
+				return nil, fmt.Errorf("%s: unsupported file type", p)
+			}
+			add(p)
+			continue
+		}
+		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+				return nil
+			}
+			if isSupported(path) {
+				add(path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// addDocumentsBatched embeds and upserts documents in parallel batches. It uses
+// the concrete qdrant store when available to reuse one batched upsert call per
+// batch, and falls back to the generic interface otherwise.
+func addDocumentsBatched(
+	ctx context.Context,
+	store vectorstores.VectorStore,
+	logger *slog.Logger,
+	docs []schema.Document,
+	batchSize int,
+) error {
+	if batchSize <= 0 {
+		batchSize = 32
+	}
+
+	count := (len(docs) + batchSize - 1) / batchSize
+	if count == 0 {
+		return nil
+	}
+	batches := make(chan []schema.Document, count)
+	for i := 0; i < len(docs); i += batchSize {
+		end := i + batchSize
+		if end > len(docs) {
+			end = len(docs)
+		}
+		batches <- docs[i:end]
+	}
+	close(batches)
+
+	qStore, ok := store.(*qdrant.Store)
+	workers := 4
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	record := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+	}
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for batch := range batches {
+				if ok {
+					_, err := qStore.AddDocumentsBatch(ctx, batch, nil)
+					record(err)
+					continue
+				}
+				_, err := store.AddDocuments(ctx, batch)
+				record(err)
+			}
+		}()
+	}
+
+	wg.Wait()
+	return firstErr
+}
+
+func hashString(s string) string {
+	sum := sha1.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}

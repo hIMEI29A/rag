@@ -1,61 +1,41 @@
-// Package main implements a RAG (Retrieval-Augmented Generation) CLI utility
-// that indexes a local git repository into a Qdrant vector database using
-// HuggingFace embeddings, and performs semantic search over the indexed
-// chunks. It is designed to back OpenCode coding sessions with project-aware
-// context and is invoked both manually and from a git pre-commit hook.
+// Package main implements a RAG (Retrieval-Augmented Generation) CLI that
+// ingests English literary texts and technical documentation into a Qdrant
+// vector database and performs semantic search over the resulting chunks.
+//
+// Embeddings are produced locally by a llama.cpp server (budget = 0): no
+// HuggingFace and no paid APIs. The server must be started with `--embeddings`;
+// see embed_llamacpp.go and README.md.
 //
 // # Commands
 //
-//		rag index [flags]   — load the repository, split it into chunks, and upsert
-//		                      them into Qdrant. Flags:
-//	                         --changed only staged files are reindexed;
-//	                         --recreate the collection is dropped and rebuilt from scratch.
-//		rag search [flags] <query>
-//		                    — embed the query and return the top-K most similar
-//		                      chunks from Qdrant, including their source paths.
+//	rag ingest [flags] <path...>  — extract, chunk and upsert files/directories
+//	rag search [flags] <query>    — embed a query and print the top-K chunks
+//	rag help                      — print usage
 //
 // # Environment
 //
-// The utility reads the following environment variables:
-//
-//	QDRANT_HOST       — Qdrant endpoint, e.g. https://xxx.cloud.qdrant.io:6333
-//	                    (scheme is added automatically if missing).
-//	QDRANT_API_KEY    — API key for Qdrant Cloud.
-//	QDRANT_COLLECTION — collection name (default: "project_code").
-//	HF_TOKEN          — HuggingFace API token used to call the inference API.
-//
-// # Embeddings
-//
-// All embeddings are produced by sentence-transformers/all-MiniLM-L6-v2
-// via the HuggingFace Inference API. The same model must be used by any
-// client that queries the collection (for example, the mcp-server-qdrant
-// MCP server plugged into OpenCode), otherwise query and document vectors
-// will live in different spaces.
-//
-// # Git pre-commit hook
-//
-// Install .git/hooks/pre-commit to keep the index fresh. The hook calls
-//
-//	rag index --changed --repo "$(git rev-parse --show-toplevel)"
-//
-// which reindexes only the files staged for the current commit, deleting
-// their previous chunks from Qdrant first so the collection never
-// accumulates stale content.
+//	LLAMA_EMBED_URL    — llama.cpp base URL (default http://127.0.0.1:8080)
+//	EMBED_MODEL        — model name sent to the server (default mxbai-embed-large-v1)
+//	EMBED_QUERY_PREFIX — query-only prompt (default the mxbai retrieval prompt)
+//	QDRANT_HOST        — Qdrant endpoint (required; scheme added if missing)
+//	QDRANT_API_KEY     — API key for Qdrant Cloud
+//	QDRANT_COLLECTION  — target collection (default "library")
+//	CHUNK_TOKENS       — max chunk size in tokens (default 512)
+//	CHUNK_OVERLAP_TOKENS — overlap between chunks in tokens (default 64)
 package main
 
 import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
-	"github.com/Kardbord/hfgo/v4"
-	"github.com/Kardbord/hfgo/v4/hfopts"
 	"github.com/joho/godotenv"
+	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/vectorstores"
 )
 
@@ -66,10 +46,8 @@ var (
 )
 
 func main() {
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatal("Error loading .env file")
-	}
+	// .env is optional: fall back to the process environment when absent.
+	_ = godotenv.Load()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -84,28 +62,30 @@ func main() {
 
 func run(logger *slog.Logger, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rag <index|search> [flags]")
+		return usage()
 	}
 
 	ctx := context.Background()
 
 	qdrantBaseURL = normalizeQdrantURL(os.Getenv("QDRANT_HOST"))
 	qdrantAPIKey = os.Getenv("QDRANT_API_KEY")
-	collectionName = getenvDefault("QDRANT_COLLECTION", "project_code")
-	hfToken := os.Getenv("HF_TOKEN")
+	collectionName = getenvDefault("QDRANT_COLLECTION", "library")
 
 	if qdrantBaseURL == "" {
 		return fmt.Errorf("QDRANT_HOST is required")
 	}
-	if hfToken == "" {
-		return fmt.Errorf("HF_TOKEN is required")
-	}
 
-	hfClient := hfgo.NewClient(
-		hfopts.WithToken(hfToken),
-		hfopts.WithModel("sentence-transformers/all-MiniLM-L6-v2"),
-	)
-	embedder := NewHuggingFaceEmbedder(&hfClient)
+	embedURL := getenvDefault("LLAMA_EMBED_URL", "http://127.0.0.1:8080")
+	embedModel := getenvDefault("EMBED_MODEL", "mxbai-embed-large-v1")
+	queryPrefix := getenvDefault("EMBED_QUERY_PREFIX",
+		"Represent this sentence for searching relevant passages: ")
+
+	embedder := NewLlamaCppEmbedder(embedURL, embedModel, queryPrefix)
+	dim, err := embedder.GetDimension(ctx)
+	if err != nil {
+		return fmt.Errorf("embedding backend not ready at %s (start llama-server with --embeddings): %w", embedURL, err)
+	}
+	logger.Info("embedding backend ready", "url", embedURL, "model", embedModel, "dim", dim)
 
 	qURL, err := url.Parse(qdrantBaseURL)
 	if err != nil {
@@ -118,89 +98,103 @@ func run(logger *slog.Logger, args []string) error {
 	}
 
 	switch args[0] {
-	case "index":
-		return cmdIndex(ctx, store, logger, args[1:])
+	case "ingest":
+		return cmdIngest(ctx, store, logger, args[1:])
 	case "search":
-		return cmdSearch(ctx, store, logger, args[1:])
-	case "help":
+		return cmdSearch(ctx, store, args[1:])
+	case "help", "-h", "--help":
 		return usage()
 	default:
-		//		return fmt.Errorf("unknown command %q", args[0])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		return usage()
 	}
 }
 
-func cmdIndex(ctx context.Context, store vectorstores.VectorStore, logger *slog.Logger, args []string) error {
-	fs := flag.NewFlagSet("index", flag.ContinueOnError)
-	repo := fs.String("repo", ".", "path to git repository")
-	changed := fs.Bool("changed", false, "index only staged files (for pre-commit hook)")
-	recreate := fs.Bool("recreate", false, "delete the collection before indexing")
-	batchSize := fs.Int("batch-size", 50, "documents per batch")
-	chunkSize := fs.Int("chunk-size", 800, "chunk size in bytes")
-	overlap := fs.Int("chunk-overlap", 100, "chunk overlap in bytes")
+func cmdIngest(ctx context.Context, store vectorstores.VectorStore, logger *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
+	docType := fs.String("doc-type", "", "override doc_type for all files: book|doc")
+	replace := fs.Bool("replace", true, "delete existing points for each source before re-adding")
+	batchSize := fs.Int("batch-size", 32, "documents per upsert batch")
+	chunkTokens := fs.Int("chunk-tokens", envInt("CHUNK_TOKENS", 512), "max chunk size in tokens")
+	overlap := fs.Int("chunk-overlap", envInt("CHUNK_OVERLAP_TOKENS", 64), "overlap between chunks in tokens")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	dim, err := embedderDimension(ctx, logger)
-	if err != nil {
-		return fmt.Errorf("get embedding dimension: %w", err)
+	paths := fs.Args()
+	if len(paths) == 0 {
+		return fmt.Errorf("usage: rag ingest [flags] <path...>")
 	}
-	logger.Info("embedding model ready", "dimension", dim)
 
-	return indexRepository(ctx, store, logger, dim, indexOptions{
-		RepoPath:  *repo,
-		Changed:   *changed,
-		Recreate:  *recreate,
-		BatchSize: *batchSize,
-		ChunkSize: *chunkSize,
-		Overlap:   *overlap,
+	tok := NewHeuristicTokenizer(4.0) // ~4 chars/token for English
+	return ingestPaths(ctx, store, logger, tok, ingestOptions{
+		Paths:         paths,
+		DocType:       *docType,
+		Replace:       *replace,
+		BatchSize:     *batchSize,
+		ChunkTokens:   *chunkTokens,
+		OverlapTokens: *overlap,
 	})
 }
 
-func cmdSearch(ctx context.Context, store vectorstores.VectorStore, logger *slog.Logger, args []string) error {
+func cmdSearch(ctx context.Context, store vectorstores.VectorStore, args []string) error {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	limit := fs.Int("limit", 5, "number of results")
+	docType := fs.String("doc-type", "", "restrict results to a doc_type: book|doc")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
 		return fmt.Errorf("usage: rag search [flags] <query>")
 	}
 
-	docs, err := searchSimilar(ctx, store, query, *limit)
+	var opts []vectorstores.Option
+	if *docType != "" {
+		opts = append(opts, vectorstores.WithFilters(map[string]any{"doc_type": *docType}))
+	}
+
+	docs, err := searchSimilar(ctx, store, query, *limit, opts...)
 	if err != nil {
 		return err
 	}
 
 	for i, doc := range docs {
-		source := ""
-		if v, ok := doc.Metadata["source"]; ok {
-			source = fmt.Sprint(v)
-		}
-		fmt.Printf("--- result %d (source: %s) ---\n%s\n\n", i+1, source, doc.PageContent)
+		fmt.Printf("--- result %d ---\n%s\n%s\n\n", i+1, resultHeader(doc), doc.PageContent)
 	}
-
 	return nil
+}
+
+func resultHeader(doc schema.Document) string {
+	field := func(key string) string {
+		if v, ok := doc.Metadata[key]; ok {
+			return fmt.Sprint(v)
+		}
+		return ""
+	}
+	parts := []string{}
+	if v := field("source"); v != "" {
+		parts = append(parts, "source: "+v)
+	}
+	if v := field("title"); v != "" {
+		parts = append(parts, "title: "+v)
+	}
+	if v := field("doc_type"); v != "" {
+		parts = append(parts, "doc_type: "+v)
+	}
+	if v := field("author"); v != "" {
+		parts = append(parts, "author: "+v)
+	}
+	if v := field("chunk_index"); v != "" {
+		parts = append(parts, "chunk: "+v)
+	}
+	return strings.Join(parts, " | ")
 }
 
 func usage() error {
 	fmt.Print(usageText)
 	return nil
-}
-
-func embedderDimension(ctx context.Context, logger *slog.Logger) (int, error) {
-	// В реальном коде можно закешировать.
-	client := hfgo.NewClient(
-		hfopts.WithToken(os.Getenv("HF_TOKEN")),
-		hfopts.WithModel("sentence-transformers/all-MiniLM-L6-v2"),
-	)
-	e := NewHuggingFaceEmbedder(&client)
-	return e.GetDimension(ctx)
 }
 
 func normalizeQdrantURL(raw string) string {
@@ -217,6 +211,15 @@ func normalizeQdrantURL(raw string) string {
 func getenvDefault(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
 	}
 	return def
 }

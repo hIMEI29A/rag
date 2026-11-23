@@ -1,93 +1,86 @@
 package main
 
-const usageText = `rag — RAG indexer and semantic search for local git repositories
+const usageText = `rag — ingest and search a local library with Qdrant
 
 USAGE
   rag <command> [flags] [args]
 
 COMMANDS
-  index     Load a git repository, chunk it, and upsert embeddings into Qdrant
+  ingest    Extract, chunk and upsert files/directories into Qdrant
   search    Embed a query and return the top-K most similar chunks
   help      Print this message
 
 Run "rag <command> -h" for command-specific flags.
 
+PIPELINE
+  rag ingests English literary texts (whole books) and technical
+  documentation. Supported formats: .txt, .md, .epub, .fb2. Files are
+  chunked, embedded locally with llama.cpp, and stored in a single Qdrant
+  collection; each point carries source, doc_type (book|doc), title,
+  author, chunk_index and content_hash so results can be filtered.
+
 ENVIRONMENT
-  QDRANT_HOST         Qdrant endpoint (required).
-                      Example: https://xxx.cloud.qdrant.io:6333
-                      The "https://" scheme is added automatically if missing.
-  QDRANT_API_KEY      API key for Qdrant Cloud (required for cloud clusters).
-  QDRANT_COLLECTION   Target collection name (default: "project_code").
-  HF_TOKEN            HuggingFace API token (required).
-                      Used for sentence-transformers/all-MiniLM-L6-v2.
-  RAG_BIN             Path to the rag binary, read by the git pre-commit hook.
-                      Defaults to "rag" resolved via $PATH.
+  LLAMA_EMBED_URL       llama.cpp server base URL (default http://127.0.0.1:8080).
+                        Must be started with --embeddings.
+  EMBED_MODEL           Model name sent to the server (default mxbai-embed-large-v1).
+  EMBED_QUERY_PREFIX    Prompt prepended to queries only
+                        (default "Represent this sentence for searching relevant passages: ").
+  QDRANT_HOST           Qdrant endpoint (required). The "https://" scheme is
+                        added automatically if missing.
+  QDRANT_API_KEY        API key for Qdrant Cloud.
+  QDRANT_COLLECTION     Target collection name (default "library").
+  CHUNK_TOKENS          Max chunk size in tokens (default 512).
+  CHUNK_OVERLAP_TOKENS  Overlap between chunks in tokens (default 64).
 
-COMMAND: rag index
+COMMAND: rag ingest
 
-  Loads the repository, splits every supported file (.go, .md, .yaml, .json,
-  .sql, etc.) into chunks, computes embeddings with all-MiniLM-L6-v2, and
-  writes them to the configured Qdrant collection.
+  Walks the given paths, extracts text, splits it into overlapping chunks and
+  upserts them. Point IDs are deterministic, so re-running overwrites chunks
+  instead of duplicating them; with --replace the file's old points are removed
+  first, so shrinking a file leaves no stale chunks.
 
   Flags:
-    --repo string         Path to the git repository to index (default ".")
-    --changed             Index only files staged for the next commit.
-                          Used by the pre-commit hook. Old chunks for each
-                          staged file are deleted first, so the collection
-                          stays consistent after edits and renames.
-    --recreate            Delete the target collection before indexing.
-                          Use for a clean rebuild after changing the chunker,
-                          the embedding model, or the metadata schema.
-    --batch-size int      Number of chunks per embedding/upsert batch
-                          (default 50). Increase for faster indexing on a
-                          stable network, decrease if you hit HF rate limits.
-    --chunk-size int      Maximum chunk size in bytes (default 800).
-                          Ignored by --changed, which uses the same splitter
-                          as the full run.
-    --chunk-overlap int   Overlap between consecutive chunks in bytes
-                          (default 100). Helps preserve context across
-                          function boundaries.
+    --doc-type string     Override doc_type for every file (book|doc).
+                          Default is inferred: .epub/.fb2 -> book, .txt/.md -> doc.
+    --replace             Delete existing points per source first (default true).
+    --batch-size int      Documents per upsert batch (default 32).
+    --chunk-tokens int    Max chunk size in tokens (default 512).
+    --chunk-overlap int   Overlap between chunks in tokens (default 64).
 
   Examples:
-    rag index
-    rag index --repo /Users/me/work/PROJECT_NAME
-    rag index --recreate
-    rag index --changed --repo "$(git rev-parse --show-toplevel)"
+    rag ingest ~/library/books
+    rag ingest --doc-type doc ./docs
+    rag ingest --chunk-tokens 800 --chunk-overlap 100 ./books/novel.epub
 
 COMMAND: rag search
 
   Embeds the query with the same model used for indexing and asks Qdrant for
-  the top-K most similar chunks. Results are printed to stdout as blocks
-  separated by "--- result N (source: <path>) ---", ready to be pasted into
-  an OpenCode session or piped into another tool.
+  the top-K most similar chunks, printing each chunk with its metadata.
 
   Flags:
-    --limit int           Number of results to return (default 5).
-                          Increase for broad exploratory queries; keep small
-                          for prompt-augmentation where context budget matters.
+    --limit int           Number of results (default 5).
+    --doc-type string     Restrict to a doc_type (book|doc).
 
   Arguments:
-    <query>               Free-form natural language query. All positional
-                          arguments are joined with spaces.
+    <query>               Free-form natural language query (positional args joined).
 
   Examples:
-    rag search "where is auth middleware configured"
-    rag search --limit 10 "how are chunks batched in the indexer"
+    rag search "how does the protagonist change"
+    rag search --doc-type doc "how to configure the client"
+    rag search --limit 10 "binary quantization in vector search"
 
-BEHAVIOUR NOTES
-  - All embeddings use sentence-transformers/all-MiniLM-L6-v2 (384 dims).
-    Any client that queries the same collection must use the same model,
-    otherwise query and document vectors live in different spaces. The
-    mcp-server-qdrant MCP server, when configured with the same model,
-    satisfies this requirement.
-  - rag index without --changed does not clear the collection by default;
-    existing points are upserted by their stable IDs. Use --recreate for a
-    full reset, or --changed to reindex only what the next commit touches.
-  - rag search prints results to stdout and diagnostics to stderr, so it is
-    safe to redirect stdout into a file or pipe.
+NOTES
+  - Embeddings are local and free: llama.cpp must be running the
+    mxbai-embed-large-v1 GGUF with --embeddings (1024-dim, CLS pooling).
+    Example:
+      llama-server -m mxbai-embed-large-v1.Q4_K_M.gguf \
+        --embeddings --pooling cls --host 127.0.0.1 --port 8080 -c 512
+  - The same model must be used for ingest and search, otherwise query and
+    document vectors live in different spaces.
+  - rag search prints results to stdout and diagnostics to stderr.
 
 EXIT CODES
   0   Success.
-  1   Any error: missing env vars, network failure, Qdrant or HF API error,
+  1   Any error: missing env vars, embedding backend down, Qdrant error,
       invalid flags.
 `

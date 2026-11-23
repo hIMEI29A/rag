@@ -1,63 +1,76 @@
 # AGENTS.md
 
-`rag` is a Go CLI that indexes a local git repo into a Qdrant vector DB with
-HuggingFace embeddings and runs semantic search. It backs OpenCode sessions
-via the `mcp-server-qdrant` MCP server and is also invoked by a git
-pre-commit hook.
+`rag` is a Go CLI that ingests a personal library of **books** (`.epub`,
+`.fb2`, `.txt`) and **technical documentation** (`.md`, `.txt`) into a single
+Qdrant collection and runs semantic search over it. It is a local, budget-zero
+replacement for the old HuggingFace + code-repo-indexer version.
 
 ## Layout
 
 - Flat `package main` at the repo root (module `github.com/hIMEI29A/rag`,
   Go 1.27). There is **no** `cmd/` directory.
-- `main.go` — CLI dispatch + env/flag wiring. `indexer.go` — full & incremental
-  indexing. `search.go` — query. `embedding.go` — HuggingFace embedder.
-  `tokenizer.go` — heuristic tokenizer. `vstore.go` — Qdrant store construction.
-  `qdrant_util.go` — raw Qdrant REST helpers (delete points / collection),
-  which bypass the `sevigo/goframe` wrapper because it only exposes
-  document-level ops.
+- `main.go` — CLI dispatch + env wiring. `ingest.go` — walk/extract/chunk/upsert.
+  `extract.go` — `.txt/.md/.epub/.fb2` → text. `chunk.go` — structure-aware
+  chunker. `embed_llamacpp.go` — embeddings via local llama.cpp HTTP.
+  `vstore.go` — Qdrant store construction. `qdrant_util.go` — raw Qdrant REST
+  helpers (delete points by `source`, drop collection) that bypass the
+  `sevigo/goframe` wrapper. `tokenizer.go` — heuristic tokenizer used only for
+  chunk sizing. `search.go` — query path. `usage.go` — help text.
 
 ## Commands
 
 ```bash
-go run . index [--recreate] [--changed]   # index the current repo
-go run . search [--limit N] <query>        # top-K semantic search
-go build ./... && go install ./...         # build / install
+go run . ingest <path...>     # extract + chunk + upsert
+go run . search "<query>"     # top-K semantic search
+go build ./... && go test ./... && go vet ./...
 ```
 
-- `go install ./...` produces a `rag` binary (gitignored; not tracked in-repo).
-- **No tests exist.** Verification is `go build ./...` and `go vet ./...`.
-- `gofmt -l .` currently flags `main.go` and `indexer.go` — run `gofmt -w` after editing.
-- `go vet ./...` currently reports one issue: `usage()` uses `fmt.Println(usageText)`
-  with a trailing newline (redundant-newline). Pre-existing; fix if you touch it.
+- Tests: `go test ./...` (chunker + extractors; no network needed).
+- `gofmt -l .`, `go vet ./...` and `go test ./...` are all expected to be clean.
 
-## Setup / gotchas
+## Embedding backend (the main gotcha)
 
-- `main()` calls `godotenv.Load()` and **fatal-exits if `.env` is missing**, so
-  *every* command — including `rag help` — needs a `.env` in the current working
-  directory. Run from the repo root. Do not read or commit `.env`.
-- Required env: `QDRANT_HOST` (scheme auto-added), `HF_TOKEN`.
-  Optional: `QDRANT_API_KEY`, `QDRANT_COLLECTION` (default `project_code`),
-  `RAG_BIN` (hook binary path, default `rag`).
-- Embeddings are fixed to `sentence-transformers/all-MiniLM-L6-v2` (384 dims).
-  **Any client querying the collection (e.g. mcp-server-qdrant) must use the
-  same model**, otherwise vectors live in different spaces.
-- Indexed extensions are hardcoded in `indexer.go`:
-  `.go .md .json .yaml .yml`. Ignore the `.sql` mention in `usage.go` — it is stale.
+- All embeddings come from a **local llama.cpp server** started with
+  `--embeddings`, running `mxbai-embed-large-v1` (1024-dim, CLS pooling). `rag`
+  calls its OpenAI-compatible `POST /v1/embeddings` at `LLAMA_EMBED_URL`
+  (default `http://127.0.0.1:8080`).
+- A server started **without** `--embeddings` returns **HTTP 501**; `rag`
+  surfaces that via `GetDimension` (a readiness probe) with a hint to restart.
+- The model uses **CLS pooling** and a **query-only** prompt
+  (`EMBED_QUERY_PREFIX`, default `Represent this sentence for searching relevant passages: `).
+  Documents are embedded with no prefix. Keep this asymmetric — it affects
+  retrieval quality.
+- `rag` normalises vectors to unit length before upsert; Qdrant distance is
+  cosine. The collection is auto-created with size = `embedder.GetDimension()`.
+- Ingest and search **must** use the same model or vectors won't match.
+- Do not touch other users' environments (e.g. `/Users/himei`); you only talk to
+  the server over HTTP. Use the machine's `my_curl`
+  (`/Users/aiagent/homebrew/opt/curl/bin/curl`); the system `curl` is killed by
+  the sandbox.
 
-## Indexing behavior
+## Setup notes
 
-- `--changed` reads staged files via `git diff --cached --name-only --diff-filter=ACMR`,
-  deletes existing points by payload key `source`, then re-adds — so it is the
-  hook's path. Full `index` does **not** clear the collection (only `--recreate`
-  calls `deleteCollection`); use `--recreate` to drop it first.
-- Chunks carry `source` (relative path) and, for `--changed`, `chunk_index`.
-  The Qdrant collection has payload indexes on `source` and `chunk_type` and
-  binary quantization enabled (`vstore.go`).
+- `.env` is optional (loaded via godotenv; missing is not fatal). `QDRANT_HOST`
+  is required; the scheme is added automatically if missing.
+- `QDRANT_COLLECTION` defaults to `library`.
+- Env: `LLAMA_EMBED_URL`, `EMBED_MODEL`, `EMBED_QUERY_PREFIX`, `QDRANT_HOST`,
+  `QDRANT_API_KEY`, `QDRANT_COLLECTION`, `CHUNK_TOKENS`,
+  `CHUNK_OVERLAP_TOKENS`. See `usage.go` / `README.md`.
 
-## Pre-commit hook
+## Ingest behaviour
 
-- Template lives at `_git/hooks/pre-commit` (tracked). It is **not** installed
-  automatically — copy it to `.git/hooks/pre-commit`.
-- Its `go run` fallback points at `$REPO_ROOT/cmd/rag`, which does not exist
-  (the package is at the root). The primary path (`rag` on `$PATH`) is correct;
-  the fallback is stale.
+- Point IDs are deterministic: **UUIDv5 of `source#chunk_index`** (via
+  `uuid.NewSHA1`), and goframe uses `Metadata["id"]` as the point ID. This makes
+  re-ingest idempotent. With `--replace` (default) the file's prior points are
+  also deleted by `source` first, so shrinking a file leaves no stale chunks.
+- Metadata per point: `source`, `doc_type`, `title`, `author` (when present),
+  `chunk_index`, `content_hash`, `id`.
+- `doc_type` is inferred (`.epub/.fb2` → `book`, `.txt/.md` → `doc`) and can be
+  forced with `--doc-type`. `search --doc-type` filters on it.
+
+## Documentation debt / notes
+
+- `AGENTS.md` and `README.md` reflect the new native-ingest pipeline; anything
+  referencing the git pre-commit hook or HuggingFace is historical.
+- `qdrant_util.go` talks to Qdrant's REST API directly because goframe exposes
+  only document-level operations.

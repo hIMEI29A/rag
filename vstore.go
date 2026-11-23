@@ -23,6 +23,6 @@ func NewVectorStore(collectionName string, logger *slog.Logger, embedder embeddi
 		qdrant.WithTLS(qdrantURL.Scheme == "https"),
 		qdrant.WithAPIKey(apiKey),
 		qdrant.WithBinaryQuantization(true),
-		qdrant.WithPayloadIndex("source", "chunk_type"),
+		qdrant.WithPayloadIndex("source", "doc_type", "chunk_type"),
 	)
 }
