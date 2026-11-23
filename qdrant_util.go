@@ -84,6 +84,10 @@ func deletePointsBySource(ctx context.Context, baseURL, apiKey, collection, sour
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		// Nothing to delete yet (e.g. the collection does not exist).
+		return nil
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("delete points failed: status %d", resp.StatusCode)
 	}
