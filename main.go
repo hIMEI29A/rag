@@ -64,6 +64,10 @@ func run(logger *slog.Logger, args []string) error {
 	if len(args) == 0 {
 		return usage()
 	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		return usage()
+	}
 
 	ctx := context.Background()
 
@@ -102,8 +106,6 @@ func run(logger *slog.Logger, args []string) error {
 		return cmdIngest(ctx, store, logger, args[1:])
 	case "search":
 		return cmdSearch(ctx, store, args[1:])
-	case "help", "-h", "--help":
-		return usage()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		return usage()
