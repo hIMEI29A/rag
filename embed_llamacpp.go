@@ -147,7 +147,7 @@ func (e *LlamaCppEmbedder) embedBatch(ctx context.Context, texts []string) ([][]
 	if err != nil {
 		return nil, fmt.Errorf("call llama.cpp embeddings at %s: %w", e.baseURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {

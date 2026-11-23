@@ -82,7 +82,7 @@ func deletePointsBySource(ctx context.Context, baseURL, apiKey, collection, sour
 	if err != nil {
 		return fmt.Errorf("delete request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		// Nothing to delete yet (e.g. the collection does not exist).
@@ -111,7 +111,7 @@ func deleteCollection(ctx context.Context, baseURL, apiKey, collection string) e
 	if err != nil {
 		return fmt.Errorf("delete collection request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil

@@ -93,7 +93,7 @@ func extractEPUB(p string) (*extractedDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open epub: %w", err)
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 
 	byName := make(map[string]*zip.File, len(zr.File))
 	for _, f := range zr.File {
@@ -109,7 +109,7 @@ func extractEPUB(p string) (*extractedDoc, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		return io.ReadAll(io.LimitReader(rc, maxExtractBytes))
 	}
 
