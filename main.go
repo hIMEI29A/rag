@@ -44,6 +44,11 @@ var (
 	qdrantAPIKey  string
 )
 
+// openVectorStore builds the vector store used by the ingest and search
+// commands. It is a package-level variable so tests can substitute an
+// in-memory store without a live Qdrant server.
+var openVectorStore = NewVectorStore
+
 func main() {
 	// .env is optional: fall back to the process environment when absent.
 	_ = godotenv.Load()
@@ -148,7 +153,7 @@ func cmdIngest(ctx context.Context, logger *slog.Logger, embedder *LlamaCppEmbed
 		return fmt.Errorf("usage: rag ingest [flags] <path...>")
 	}
 
-	store, err := NewVectorStore(*f.collection, logger, embedder, qURL, qdrantAPIKey)
+	store, err := openVectorStore(*f.collection, logger, embedder, qURL, qdrantAPIKey)
 	if err != nil {
 		return fmt.Errorf("init qdrant store: %w", err)
 	}
@@ -191,7 +196,7 @@ func cmdSearch(ctx context.Context, embedder *LlamaCppEmbedder, qURL url.URL, ar
 		return fmt.Errorf("usage: rag search [flags] <query>")
 	}
 
-	store, err := NewVectorStore(*f.collection, slog.Default(), embedder, qURL, qdrantAPIKey)
+	store, err := openVectorStore(*f.collection, slog.Default(), embedder, qURL, qdrantAPIKey)
 	if err != nil {
 		return fmt.Errorf("init qdrant store: %w", err)
 	}

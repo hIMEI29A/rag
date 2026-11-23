@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,7 @@ func TestChunkDocumentBudgetAndOverlap(t *testing.T) {
 		t.Fatalf("expected multiple chunks, got %d", len(chunks))
 	}
 	for i, c := range chunks {
-		if got := tok.CountTokens(nil, "", c); got > 128*2 {
+		if got := tok.CountTokens(context.Background(), "", c); got > 128*2 {
 			t.Errorf("chunk %d too large: %d tokens", i, got)
 		}
 		if strings.TrimSpace(c) == "" {
