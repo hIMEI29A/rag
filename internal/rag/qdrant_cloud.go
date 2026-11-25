@@ -61,8 +61,9 @@ type CloudStore struct {
 	logger     *slog.Logger
 	client     *http.Client
 
-	mu      sync.Mutex
-	ensured bool
+	mu       sync.Mutex
+	ensured  bool // collection exists, matches the model dimension, indexes ready
+	verified bool // collection exists and matches the model dimension (search)
 }
 
 var _ vectorstores.VectorStore = (*CloudStore)(nil)
@@ -70,7 +71,8 @@ var _ vectorstores.VectorStore = (*CloudStore)(nil)
 // NewCloudStore creates a store for the given collection, Cloud Inference model
 // and model dimension. It performs no network I/O: the collection is created
 // lazily on the first upsert. model and dimension MUST describe the same model,
-// and the collection's vector size MUST equal dimension (see the constitution's
+// and the collection's vector size MUST equal dimension; a collection that does
+// not match is refused by EnsureCollection and by search (see the constitution's
 // embedding contract invariant).
 func NewCloudStore(collectionName, model string, dimension int, qdrantURL url.URL, apiKey string, logger *slog.Logger) (*CloudStore, error) {
 	if strings.TrimSpace(collectionName) == "" {
@@ -104,7 +106,7 @@ func (s *CloudStore) AddDocuments(ctx context.Context, docs []schema.Document, _
 	if len(docs) == 0 {
 		return []string{}, nil
 	}
-	if err := s.ensureCollection(ctx); err != nil {
+	if err := s.EnsureCollection(ctx); err != nil {
 		return nil, err
 	}
 
@@ -161,6 +163,9 @@ func (s *CloudStore) SimilaritySearchWithScores(ctx context.Context, query strin
 	}
 	if numDocuments <= 0 {
 		return nil, fmt.Errorf("qdrant: number of documents must be positive")
+	}
+	if err := s.ensureSearchable(ctx); err != nil {
+		return nil, err
 	}
 
 	options := vectorstores.ParseOptions(opts...)
@@ -271,27 +276,31 @@ func (s *CloudStore) DeleteDocumentsByFilter(ctx context.Context, filters map[st
 	return nil
 }
 
-// ensureCollection creates the collection once, with the model's dimension and
-// cosine distance, and makes sure the payload keys used by filters are indexed.
-// A failure is not cached, so a transient error can be retried on the next call.
-func (s *CloudStore) ensureCollection(ctx context.Context) error {
+// EnsureCollection validates that the collection exists and its vector size
+// equals the configured model dimension, creating the collection with cosine
+// distance, that dimension and binary quantization when it is missing, and makes
+// sure the payload keys used by filters are indexed. A failure is not cached, so
+// a transient error can be retried on the next call.
+//
+// It writes no points, so ingest calls it before any --replace deletion: a
+// collection that holds a different vector space is never mutated.
+func (s *CloudStore) EnsureCollection(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ensured {
 		return nil
 	}
 
-	status, body, err := s.request(ctx, http.MethodGet, "/collections/"+s.collection, nil)
+	size, exists, err := s.collectionVectorSize(ctx)
 	if err != nil {
 		return err
 	}
-	switch {
-	case status == http.StatusNotFound:
+	if !exists {
 		if err := s.createCollection(ctx); err != nil {
 			return err
 		}
-	case status >= 300:
-		return fmt.Errorf("check collection: %w", qdrantStatusError(body))
+	} else if err := s.checkDimension(size); err != nil {
+		return err
 	}
 
 	if err := s.ensurePayloadIndexes(ctx); err != nil {
@@ -299,7 +308,106 @@ func (s *CloudStore) ensureCollection(ctx context.Context) error {
 	}
 
 	s.ensured = true
+	s.verified = true
 	return nil
+}
+
+// ensureSearchable refuses to search a collection that does not exist or whose
+// vector size differs from the configured model dimension. Unlike
+// EnsureCollection it never creates a collection: a search must not invent an
+// empty one.
+func (s *CloudStore) ensureSearchable(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.verified {
+		return nil
+	}
+
+	size, exists, err := s.collectionVectorSize(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("qdrant: collection %q does not exist; ingest into it first (rag ingest --collection %s <path>)",
+			s.collection, s.collection)
+	}
+	if err := s.checkDimension(size); err != nil {
+		return err
+	}
+
+	s.verified = true
+	return nil
+}
+
+// collectionVectorSize reads the size of the collection's single vector. The
+// second return value reports whether the collection exists.
+func (s *CloudStore) collectionVectorSize(ctx context.Context) (int, bool, error) {
+	status, body, err := s.request(ctx, http.MethodGet, "/collections/"+s.collection, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	switch {
+	case status == http.StatusNotFound:
+		return 0, false, nil
+	case status >= 300:
+		return 0, false, fmt.Errorf("check collection: %w", qdrantStatusError(body))
+	}
+
+	size, err := parseCollectionVectorSize(body)
+	if err != nil {
+		return 0, true, fmt.Errorf("check collection %q: %w", s.collection, err)
+	}
+	return size, true, nil
+}
+
+// checkDimension refuses a collection whose vector size differs from the
+// configured model's dimension: writing to or searching it would mix vector
+// spaces, which the embedding contract forbids.
+func (s *CloudStore) checkDimension(size int) error {
+	if size == s.dimension {
+		return nil
+	}
+	return fmt.Errorf(
+		"qdrant: collection %q stores %d-dimensional vectors but model %q has dimension %d (EMBED_DIM); "+
+			"refusing to use it — pick another collection name or set EMBED_MODEL/EMBED_DIM to match",
+		s.collection, size, s.model, s.dimension,
+	)
+}
+
+// parseCollectionVectorSize extracts the size of the collection's single
+// (unnamed) vector from a Qdrant collection-info response. Collections with
+// named vectors are rejected: this CLI always writes one unnamed vector.
+func parseCollectionVectorSize(body []byte) (int, error) {
+	var parsed struct {
+		Result struct {
+			Config struct {
+				Params struct {
+					Vectors json.RawMessage `json:"vectors"`
+				} `json:"params"`
+			} `json:"config"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return 0, fmt.Errorf("decode collection info: %w", err)
+	}
+
+	raw := bytes.TrimSpace(parsed.Result.Config.Params.Vectors)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return 0, errors.New("collection info carries no vector configuration")
+	}
+
+	var single struct {
+		Size *int `json:"size"`
+	}
+	if err := json.Unmarshal(raw, &single); err == nil && single.Size != nil {
+		return *single.Size, nil
+	}
+
+	var named map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &named); err == nil && len(named) > 0 {
+		return 0, fmt.Errorf("collection uses %d named vectors; this CLI requires a single unnamed vector", len(named))
+	}
+	return 0, fmt.Errorf("unrecognised vector configuration: %.120s", raw)
 }
 
 func (s *CloudStore) createCollection(ctx context.Context) error {

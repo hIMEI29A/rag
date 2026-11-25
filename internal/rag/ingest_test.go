@@ -282,6 +282,33 @@ func TestIngestPathsNoSupportedFiles(t *testing.T) {
 	}
 }
 
+func TestIngestPathsEnsureCollectionErrorAbortsBeforeDelete(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.md"), "content")
+
+	srv, deletes := newDeleteCounter(t)
+	setQdrantGlobals(t, srv.URL)
+
+	store := &stubStore{ensureErr: errBoom}
+	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+		Paths:         []string{dir},
+		Collection:    "lib",
+		Replace:       true,
+		BatchSize:     8,
+		ChunkTokens:   64,
+		OverlapTokens: 8,
+	})
+	if err == nil || !strings.Contains(err.Error(), "prepare collection") {
+		t.Fatalf("err = %v, want a collection-preparation error", err)
+	}
+	if got := atomic.LoadInt32(deletes); got != 0 {
+		t.Errorf("delete requests = %d, want 0 before the guard passes", got)
+	}
+	if len(store.addedDocs()) != 0 {
+		t.Error("no documents may be added when the guard fails")
+	}
+}
+
 func TestIngestPathsStoreError(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.md"), "content")

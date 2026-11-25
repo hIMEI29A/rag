@@ -49,6 +49,11 @@ go build ./... && go test ./... && go vet ./...
   `vector` is a Document object `{"text": ..., "model": ...}`; on search the
   `query` is a text object with the same model.
 - Ingest and search **must** use the same model or vectors won't match.
+- The dimension guard is enforced, not advisory: `CloudStore.EnsureCollection`
+  reads the collection config and refuses a collection whose vector size differs
+  from `EMBED_DIM`; ingest calls it **before** any `--replace` deletion, and
+  `search` verifies the same way (and never creates a collection). Named-vector
+  collections are refused.
 - Do not touch other users' environments (e.g. `/Users/himei`); you only talk to
   the service over HTTP. Use the machine's `my_curl`
   (`/Users/aiagent/homebrew/opt/curl/bin/curl`); the system `curl` is killed by

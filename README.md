@@ -58,6 +58,45 @@ export EMBED_MODEL=intfloat/multilingual-e5-small
 export EMBED_DIM=384
 ```
 
+## Collection configuration
+
+One collection holds one corpus; the name comes from `--collection`, falling back
+to `QDRANT_COLLECTION`, then `library`. On the first ingest into a missing
+collection the CLI creates it with:
+
+| Setting | Value |
+| --- | --- |
+| vector size | `EMBED_DIM` (384 for the default model) |
+| distance | cosine |
+| quantization | binary, `always_ram: true` (free-tier memory) |
+| payload indexes | `source` and `doc_type` (keyword) |
+
+The indexes are required, not cosmetic: `--replace` deletes a file's old points by
+`source` and `search --doc-type` filters on `doc_type`, and Qdrant rejects
+filtered operations on unindexed keys.
+
+Collection in use: `tech` (the `01-it-articles` corpus, 137 chunks, `doc_type:
+doc`). The literature and philosophy corpora get their own collections once the
+texts are available.
+
+### Dimension guard
+
+A collection's vector size and the model's dimension are a pair. Before it writes
+or searches, `rag` reads the collection's configuration and compares its vector
+size with `EMBED_DIM`:
+
+- a collection whose size differs is **refused**: ingest exits before the first
+  `--replace` deletion and search exits before the query is sent, with an error
+  naming both sizes;
+- searching a collection that does not exist is an error — search never creates
+  a collection;
+- collections with named vectors are refused — the CLI always writes one unnamed
+  vector.
+
+The remedy is a different `--collection` name (a fresh collection at the right
+dimension), or a re-ingest into a new collection after pointing
+`EMBED_MODEL`/`EMBED_DIM` at the model that matches the existing vectors.
+
 ## Build
 
 ```bash
@@ -100,7 +139,9 @@ A local `.env` file is loaded if present; it is optional.
 
 - Ingest and search must use the **same** Cloud Inference model, and the
   collection vector size must equal `EMBED_DIM`, otherwise query and document
-  vectors live in different spaces.
+  vectors live in different spaces. `rag` enforces this by refusing to write to
+  or search a collection whose vector size does not match (see *Dimension
+  guard*).
 - The Qdrant collection is created automatically on first ingest with cosine
   distance, `EMBED_DIM` (default 384) and binary quantization enabled for the
   free tier.

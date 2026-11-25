@@ -17,10 +17,10 @@ import (
 
 // swapStore replaces the package-level store constructor with a fixed result
 // for the duration of a test.
-func swapStore(t *testing.T, st vectorstores.VectorStore, err error) {
+func swapStore(t *testing.T, st VectorStore, err error) {
 	t.Helper()
 	prev := openVectorStore
-	openVectorStore = func(string, *slog.Logger, string, int, url.URL, string) (vectorstores.VectorStore, error) {
+	openVectorStore = func(string, *slog.Logger, string, int, url.URL, string) (VectorStore, error) {
 		return st, err
 	}
 	t.Cleanup(func() { openVectorStore = prev })

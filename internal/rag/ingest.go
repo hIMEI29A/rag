@@ -41,7 +41,7 @@ type ingestOptions struct {
 
 func ingestPaths(
 	ctx context.Context,
-	store vectorstores.VectorStore,
+	store VectorStore,
 	logger *slog.Logger,
 	tok *heuristicTokenizer,
 	opts ingestOptions,
@@ -54,6 +54,14 @@ func ingestPaths(
 		logger.Warn("no supported files found")
 		return nil
 	}
+
+	// Validate (and if needed create) the collection before the first --replace
+	// deletion: a collection whose vector size does not match the model must not
+	// be mutated.
+	if err := store.EnsureCollection(ctx); err != nil {
+		return fmt.Errorf("prepare collection %q: %w", opts.Collection, err)
+	}
+
 	sort.Strings(files)
 	logger.Info("ingesting",
 		"files", len(files),

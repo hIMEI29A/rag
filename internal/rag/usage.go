@@ -84,6 +84,11 @@ NOTES
   - The same model MUST be used for ingest and search, and the collection's
     vector size MUST equal EMBED_DIM, otherwise query and document vectors live
     in different spaces.
+  - rag enforces that pair: before writing or searching it reads the
+    collection's vector size and refuses a collection that does not match
+    EMBED_DIM, so a mismatched collection is never mutated or queried. Ingest
+    checks before the first --replace deletion; search never creates a
+    collection.
   - rag search prints results to stdout and diagnostics to stderr.
 
 EXIT CODES

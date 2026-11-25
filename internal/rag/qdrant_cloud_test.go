@@ -31,6 +31,8 @@ type fakeQdrant struct {
 	mu sync.Mutex
 
 	exists bool
+	dim    int  // vector size of an existing collection; 0 means defaultEmbedDim
+	named  bool // report named vectors instead of one unnamed vector
 	points []map[string]any
 	reqs   []fqReq
 }
@@ -63,6 +65,8 @@ func (f *fakeQdrant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Body:   parsed,
 	})
 	exists := f.exists
+	dim := f.dim
+	named := f.named
 	points := f.points
 	f.mu.Unlock()
 
@@ -82,12 +86,7 @@ func (f *fakeQdrant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		writeJSONResponse(w, http.StatusOK, map[string]any{
-			"result": map[string]any{
-				"config": map[string]any{"params": map[string]any{"vectors": map[string]any{"size": 384}}},
-			},
-			"status": "ok",
-		})
+		writeJSONResponse(w, http.StatusOK, collectionInfoResponse(dim, named))
 	case r.Method == http.MethodPut && strings.HasSuffix(path, "/points"):
 		writeJSONResponse(w, http.StatusOK, map[string]any{
 			"result": map[string]any{"operation_id": 1, "status": "completed"},
@@ -118,6 +117,29 @@ func (f *fakeQdrant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status": map[string]any{"error": "unexpected request " + r.Method + " " + path},
 			"result": nil,
 		})
+	}
+}
+
+// fakeVectors renders the collection-info "vectors" field: one unnamed vector
+// by default, or a named-vector map when named is set.
+func fakeVectors(dim int, named bool) map[string]any {
+	if dim == 0 {
+		dim = defaultEmbedDim
+	}
+	if named {
+		return map[string]any{"text": map[string]any{"size": dim, "distance": "Cosine"}}
+	}
+	return map[string]any{"size": dim, "distance": "Cosine"}
+}
+
+// collectionInfoResponse renders a Qdrant collection-info body for handlers that
+// only care about one aspect of the response.
+func collectionInfoResponse(dim int, named bool) map[string]any {
+	return map[string]any{
+		"result": map[string]any{
+			"config": map[string]any{"params": map[string]any{"vectors": fakeVectors(dim, named)}},
+		},
+		"status": "ok",
 	}
 }
 
@@ -250,6 +272,118 @@ func TestCloudStoreReusesExistingCollection(t *testing.T) {
 	}
 }
 
+func TestCloudStoreRejectsDimensionMismatchOnIngest(t *testing.T) {
+	f, u := newFakeQdrant(t)
+	f.exists = true
+	f.dim = 1024
+	store := newTestCloudStore(t, f, u)
+
+	_, err := store.AddDocuments(context.Background(), []schema.Document{
+		schema.NewDocument("text", map[string]any{"id": "a"}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "1024") || !strings.Contains(err.Error(), "384") {
+		t.Fatalf("err = %v, want a dimension-mismatch error naming both sizes", err)
+	}
+	if _, ok := f.firstRequest(http.MethodPut, "/collections/lib/points"); ok {
+		t.Error("no upsert may be attempted against a mismatched collection")
+	}
+	if _, ok := f.firstRequest(http.MethodPut, "/collections/lib/index"); ok {
+		t.Error("no payload index may be created on a mismatched collection")
+	}
+}
+
+func TestCloudStoreRejectsDimensionMismatchOnSearch(t *testing.T) {
+	f, u := newFakeQdrant(t)
+	f.exists = true
+	f.dim = 96
+	store := newTestCloudStore(t, f, u)
+
+	_, err := store.SimilaritySearch(context.Background(), "q", 1)
+	if err == nil || !strings.Contains(err.Error(), "96") || !strings.Contains(err.Error(), "384") {
+		t.Fatalf("err = %v, want a dimension-mismatch error naming both sizes", err)
+	}
+	if _, ok := f.firstRequest(http.MethodPost, "/points/query"); ok {
+		t.Error("no query may be sent to a mismatched collection")
+	}
+}
+
+func TestCloudStoreSearchMissingCollection(t *testing.T) {
+	f, u := newFakeQdrant(t) // collection does not exist
+	store := newTestCloudStore(t, f, u)
+
+	_, err := store.SimilaritySearch(context.Background(), "q", 1)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("err = %v, want a missing-collection error", err)
+	}
+	if _, ok := f.firstRequest(http.MethodPost, "/points/query"); ok {
+		t.Error("no query may be sent to a missing collection")
+	}
+	if _, ok := f.firstRequest(http.MethodPut, "/collections/lib"); ok {
+		t.Error("search must not create a collection")
+	}
+}
+
+func TestCloudStoreRejectsNamedVectors(t *testing.T) {
+	f, u := newFakeQdrant(t)
+	f.exists = true
+	f.named = true
+	store := newTestCloudStore(t, f, u)
+
+	_, err := store.AddDocuments(context.Background(), []schema.Document{
+		schema.NewDocument("text", map[string]any{"id": "a"}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "named vectors") {
+		t.Fatalf("err = %v, want a named-vectors error", err)
+	}
+}
+
+func TestParseCollectionVectorSize(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		want    int
+		wantErr string
+	}{
+		{
+			name: "single unnamed vector",
+			body: `{"result":{"config":{"params":{"vectors":{"size":384,"distance":"Cosine"}}}}}`,
+			want: 384,
+		},
+		{
+			name:    "named vectors",
+			body:    `{"result":{"config":{"params":{"vectors":{"text":{"size":96,"distance":"Cosine"}}}}}}`,
+			wantErr: "named vectors",
+		},
+		{
+			name:    "no vector configuration",
+			body:    `{"result":{"config":{"params":{}}}}`,
+			wantErr: "no vector configuration",
+		},
+		{
+			name:    "malformed response",
+			body:    `{`,
+			wantErr: "decode collection info",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseCollectionVectorSize([]byte(tc.body))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("size = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCloudStoreCreatesFilterPayloadIndexes(t *testing.T) {
 	f, u := newFakeQdrant(t)
 	store := newTestCloudStore(t, f, u)
@@ -283,14 +417,17 @@ func TestCloudStoreCreatesFilterPayloadIndexes(t *testing.T) {
 
 func TestCloudStorePayloadIndexError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/index") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/index"):
 			writeJSONResponse(w, http.StatusBadRequest, map[string]any{
 				"status": map[string]any{"error": "index quota exceeded"},
 				"result": nil,
 			})
-			return
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/collections/"):
+			writeJSONResponse(w, http.StatusOK, collectionInfoResponse(0, false))
+		default:
+			writeJSONResponse(w, http.StatusOK, map[string]any{"result": true, "status": "ok"})
 		}
-		writeJSONResponse(w, http.StatusOK, map[string]any{"result": true, "status": "ok"})
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
@@ -354,6 +491,11 @@ func TestCloudStoreSimilaritySearch(t *testing.T) {
 	}
 	if _, ok := docs[0].Metadata[contentPayloadKey]; ok {
 		t.Error("content must be promoted to PageContent, not duplicated in metadata")
+	}
+	for _, r := range f.requests() {
+		if r.Method == http.MethodPut {
+			t.Errorf("search must not write: %s %s", r.Method, r.Path)
+		}
 	}
 
 	search, ok := f.firstRequest(http.MethodPost, "/points/query")
@@ -479,14 +621,17 @@ func TestCloudStoreDeleteDocumentsByFilter(t *testing.T) {
 
 func TestCloudStoreUpsertError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/points") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/points"):
 			writeJSONResponse(w, http.StatusBadRequest, map[string]any{
 				"status": map[string]any{"error": "Wrong input: vector dimension error"},
 				"result": nil,
 			})
-			return
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/collections/"):
+			writeJSONResponse(w, http.StatusOK, collectionInfoResponse(0, false))
+		default:
+			writeJSONResponse(w, http.StatusOK, map[string]any{"result": true, "status": "ok"})
 		}
-		writeJSONResponse(w, http.StatusOK, map[string]any{"result": true, "status": "ok"})
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)

@@ -14,9 +14,10 @@ import (
 type stubStore struct {
 	mu sync.Mutex
 
-	added    []schema.Document
-	addErr   error
-	searchIn []searchCall
+	added     []schema.Document
+	addErr    error
+	ensureErr error
+	searchIn  []searchCall
 
 	searchDocs []schema.Document
 	searchErr  error
@@ -29,6 +30,14 @@ type searchCall struct {
 }
 
 var _ vectorstores.VectorStore = (*stubStore)(nil)
+var _ VectorStore = (*stubStore)(nil)
+
+// EnsureCollection mirrors the production pre-flight check.
+func (s *stubStore) EnsureCollection(_ context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ensureErr
+}
 
 func (s *stubStore) AddDocuments(_ context.Context, docs []schema.Document, _ ...vectorstores.Option) ([]string, error) {
 	s.mu.Lock()
