@@ -1,27 +1,33 @@
 # AGENTS.md
 
 `rag` is a Go CLI that ingests a personal library of **books** (`.epub`,
-`.fb2`, `.txt`) and **technical documentation** (`.md`, `.txt`) into a single
+`.fb2`, `.txt`) and **technical documentation** (`.md`, `.txt`, `.pdf`) into a single
 Qdrant collection and runs semantic search over it. It is a local, budget-zero
 replacement for the old HuggingFace + code-repo-indexer version.
 
 ## Layout
 
-- Flat `package main` at the repo root (module `github.com/hIMEI29A/rag`,
-  Go 1.27). There is **no** `cmd/` directory.
-- `main.go` — CLI dispatch + env wiring. `ingest.go` — walk/extract/chunk/upsert.
-  `extract.go` — `.txt/.md/.epub/.fb2` → text. `chunk.go` — structure-aware
-  chunker. `embed_llamacpp.go` — embeddings via local llama.cpp HTTP.
-  `vstore.go` — Qdrant store construction. `qdrant_util.go` — raw Qdrant REST
-  helpers (delete points by `source`, drop collection) that bypass the
-  `sevigo/goframe` wrapper. `tokenizer.go` — heuristic tokenizer used only for
-  chunk sizing. `search.go` — query path. `usage.go` — help text.
+- Multi-component repo (module `github.com/hIMEI29A/rag`, Go 1.27):
+  - `cmd/rag` — the collection creator CLI (thin entry point; calls
+    `rag.Main`).
+  - `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`); handlers
+    are placeholders until tasks `B007`+ land.
+  - `internal/rag` — the shared core: `main.go` — CLI dispatch + env wiring.
+    `ingest.go` — walk/extract/chunk/upsert. `extract.go` — `.txt/.md/.epub/.fb2/.pdf`
+    → text. `chunk.go` — structure-aware chunker.
+    `qdrant_cloud.go` — the Qdrant REST store backed by Qdrant Cloud Inference
+    (it embeds server-side and stores the chunk text in the payload). `vstore.go`
+    — store factory used by the CLI. `qdrant_util.go` — raw Qdrant REST helpers
+    (delete points by `source`, drop collection). `tokenizer.go` — heuristic
+    tokenizer used only for chunk sizing. `search.go` — query path. `usage.go` —
+    help text.
+- No business logic lives in `cmd/`; both commands import `internal/`.
 
 ## Commands
 
 ```bash
-go run . ingest <path...>     # extract + chunk + upsert
-go run . search "<query>"     # top-K semantic search
+go run ./cmd/rag ingest <path...>     # extract + chunk + upsert
+go run ./cmd/rag search "<query>"     # top-K semantic search
 go build ./... && go test ./... && go vet ./...
 ```
 
@@ -30,21 +36,21 @@ go build ./... && go test ./... && go vet ./...
 
 ## Embedding backend (the main gotcha)
 
-- All embeddings come from a **local llama.cpp server** started with
-  `--embeddings`, running `mxbai-embed-large-v1` (1024-dim, CLS pooling). `rag`
-  calls its OpenAI-compatible `POST /v1/embeddings` at `LLAMA_EMBED_URL`
-  (default `http://127.0.0.1:8080`).
-- A server started **without** `--embeddings` returns **HTTP 501**; `rag`
-  surfaces that via `GetDimension` (a readiness probe) with a hint to restart.
-- The model uses **CLS pooling** and a **query-only** prompt
-  (`EMBED_QUERY_PREFIX`, default `Represent this sentence for searching relevant passages: `).
-  Documents are embedded with no prefix. Keep this asymmetric — it affects
-  retrieval quality.
-- `rag` normalises vectors to unit length before upsert; Qdrant distance is
-  cosine. The collection is auto-created with size = `embedder.GetDimension()`.
+- All embeddings come from **Qdrant Cloud Inference**: Qdrant embeds both
+  documents (on upsert) and queries (on search) server-side with a single named,
+  free-tier model. `rag` performs no local embedding — there is no llama.cpp.
+- The default model is `intfloat/multilingual-e5-small` (384-dim, multilingual),
+  set via `EMBED_MODEL`; its dimension is `EMBED_DIM` (default 384) and MUST
+  equal the collection's vector size. Enable Cloud Inference for the cluster
+  first (Qdrant Cloud console → cluster → *Inference* tab).
+- Qdrant applies any query/passage prefix the model requires automatically, so
+  `rag` always sends raw text — there is no client-side prefix to configure.
+- `rag` talks to Qdrant over REST (`qdrant_cloud.go`): on upsert the point
+  `vector` is a Document object `{"text": ..., "model": ...}`; on search the
+  `query` is a text object with the same model.
 - Ingest and search **must** use the same model or vectors won't match.
 - Do not touch other users' environments (e.g. `/Users/himei`); you only talk to
-  the server over HTTP. Use the machine's `my_curl`
+  the service over HTTP. Use the machine's `my_curl`
   (`/Users/aiagent/homebrew/opt/curl/bin/curl`); the system `curl` is killed by
   the sandbox.
 
@@ -53,27 +59,31 @@ go build ./... && go test ./... && go vet ./...
 - `.env` is optional (loaded via godotenv; missing is not fatal). `QDRANT_HOST`
   is required; the scheme is added automatically if missing.
 - `QDRANT_COLLECTION` defaults to `library`.
-- Env: `LLAMA_EMBED_URL`, `EMBED_MODEL`, `EMBED_QUERY_PREFIX`, `QDRANT_HOST`,
-  `QDRANT_API_KEY`, `QDRANT_COLLECTION`, `CHUNK_TOKENS`,
-  `CHUNK_OVERLAP_TOKENS`. See `usage.go` / `README.md`.
+- Env: `EMBED_MODEL`, `EMBED_DIM`, `QDRANT_HOST`, `QDRANT_API_KEY`,
+  `QDRANT_COLLECTION`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`. See `usage.go` /
+  `README.md`.
 
 ## Ingest behaviour
 
 - Point IDs are deterministic: **UUIDv5 of `source#chunk_index`** (via
-  `uuid.NewSHA1`), and goframe uses `Metadata["id"]` as the point ID. This makes
-  re-ingest idempotent. With `--replace` (default) the file's prior points are
-  also deleted by `source` first, so shrinking a file leaves no stale chunks.
+  `uuid.NewSHA1`), and the store uses `Metadata["id"]` as the point ID. This
+  makes re-ingest idempotent. With `--replace` (default) the file's prior points
+  are also deleted by `source` first, so shrinking a file leaves no stale chunks.
 - Metadata per point: `source`, `doc_type`, `title`, `author` (when present),
-  `chunk_index`, `content_hash`, `id`.
-- `doc_type` is inferred (`.epub/.fb2` → `book`, `.txt/.md` → `doc`) and can be
+  `chunk_index`, `content_hash`, `id`. The chunk text is stored alongside the
+  metadata under the payload key `content` (the inference input is not
+  persisted), and is returned as the document body on search.
+- `doc_type` is inferred (`.epub/.fb2` → `book`, `.txt/.md/.pdf` → `doc`) and can be
   forced with `--doc-type`. `search --doc-type` filters on it.
 - The collection is chosen with `--collection` (falls back to
   `QDRANT_COLLECTION`, then `library`). Do not reuse a collection whose vector
-  dimension differs from the current embedder.
+  dimension differs from `EMBED_DIM` (the configured model's dimension); the
+  collection is auto-created with cosine distance and binary quantization.
 
 ## Documentation debt / notes
 
 - `AGENTS.md` and `README.md` reflect the new native-ingest pipeline; anything
   referencing the git pre-commit hook or HuggingFace is historical.
-- `qdrant_util.go` talks to Qdrant's REST API directly because goframe exposes
-  only document-level operations.
+- `qdrant_util.go` and `qdrant_cloud.go` talk to Qdrant's REST API directly
+  because goframe embeds on the client and exposes only document-level
+  operations — there is no hook for server-side (Cloud) inference.

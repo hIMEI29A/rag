@@ -1,0 +1,339 @@
+# Telegram RAG Bot — Work Plan (DRAFT, awaiting approval)
+
+Status: draft for user approval. No tasks are registered yet.
+Author: TeamLead. Date: 2026-11-25.
+
+## 1. Context & goal
+
+Build a **multi-component, budget-zero system** that posts to a Telegram channel:
+
+- on a **schedule**, and/or
+- on **events** (e.g. a new GitHub release in one of the user's repos).
+
+Each post contains a generated **SPECIFIC_TEXT** segment produced by an
+inference model, whose prompt is grounded in context retrieved from **Qdrant**
+vector collections (technical docs; cyberpunk literature; Eastern philosophy).
+
+The existing `rag` Go CLI becomes **one component**: the *collection creator*
+that ingests the corpora into Qdrant.
+
+Hard constraint: **only free tiers** (Qdrant Cloud free, Vercel Hobby, free
+inference/embedding APIs). Content taboo: no drugs / sex / body-modification
+themes.
+
+## 2. Feasibility summary
+
+Overall: **feasible within free tiers**, with four load-bearing constraints.
+
+1. **Vercel Go runtime is Beta but available on all plans** (incl. Hobby). Two
+   deployment styles: (a) a full Go HTTP server via the `go` framework preset
+   (`main.go` / `cmd/api/main.go`), or (b) `.go` files in `/api/` each exporting
+   an `http.HandlerFunc`. Go version is read from the `go.mod` `go` directive —
+   must confirm Vercel supports the pinned Go version (repo pins `go 1.27`).
+2. **Vercel Hobby cron is very limited**: max **2 cron jobs**, **once per day**,
+   UTC only, best-effort (can fire up to ~1h late, no retries). Not suitable for
+   frequent or event-driven posting on its own.
+3. **Qdrant Cloud free tier**: single node, 0.5 vCPU / 1 GB RAM / 4 GB disk,
+   ≈1M vectors at 768 dims. **Suspends after ~1 week of inactivity and is
+   deleted after ~4 weeks** unless reactivated → needs a keep-alive ping.
+4. **Embeddings — solved by Qdrant Cloud Inference.** The "ingest and query must
+   use the same model" rule is fundamental to vector search (different models
+   produce incomparable vector spaces), *not* an artifact of any server. Qdrant
+   Cloud hosts embedding models **server-side** (some free) and embeds during
+   **both** ingest and search with the same named model — so no llama.cpp, no
+   separate embedding API, and no mismatch risk. Free models on free-tier
+   clusters: `intfloat/multilingual-e5-small` (384-dim, multilingual),
+   `sentence-transformers/all-MiniLM-L6-v2` (384-dim, English), `qdrant/bm25`
+   (sparse), `answerdotai/answerai-colbert-small-v1` (96-dim). The current
+   `mxbai-embed-large-v1` (1024-dim) is available but **paid**.
+
+## 3. Proposed architecture
+
+```
+                 GitHub Actions (release event / schedule)
+                          │  POST + shared secret
+                          ▼
+   ┌───────────────────────────────────────────────┐
+   │  Vercel Functions (Go, Hobby)                  │
+   │   /api/post     generate + publish             │
+   │   /api/webhook  Telegram updates (future chat) │
+   └───────────────┬───────────────┬────────────────┘
+                   │               │
+        embed query│               │generate
+                   ▼               ▼
+        Free Embedding API   Free Inference API
+                   │               ▲
+                   ▼               │ prompt = system + retrieved context
+             Qdrant Cloud ─────────┘
+        (tech docs | cyberpunk | philosophy)
+                   ▲
+                   │ ingest (local, batch)
+             rag CLI (collection creator)  ── free Embedding API
+                   │
+                   ▼
+             Telegram Bot API → channel
+```
+
+Trigger options (to decide, §4):
+- **GitHub Actions** `on: release` → POST to `/api/post` (no webhook exposure).
+- **GitHub Actions** `schedule` (or Vercel cron, 1/day) → periodic post.
+- **GitHub webhook** → `/api/post` with HMAC verification (alternative).
+
+## 4. Decisions
+
+Resolved (2026-11-25):
+
+- **D1 Repo strategy** → **Extend this `rag` repo** into a multi-component repo
+  (CLI + serverless functions + shared packages). Constitution is *amended*, not
+  replaced.
+- **D2 Embeddings** → **Qdrant Cloud Inference** with a **free model**
+  (`intfloat/multilingual-e5-small`, 384-dim, multilingual → good for EN+RU).
+  Qdrant embeds both documents and queries server-side with the same named
+  model. No llama.cpp, no separate embedding API. (Supersedes the earlier
+  "hosted embedding API" choice.)
+- **D3 Inference provider** → **deferred.** Build a provider-agnostic
+  (OpenAI-compatible) LLM client and choose the provider later. Cloudflare
+  Workers AI is **excluded** (blocked in the user's country).
+- **D4 Trigger mechanism** → **GitHub webhook (HMAC-verified) for release
+  events + Vercel cron for the daily scheduled post.**
+- **D5 Content language** → **bilingual EN + RU, both versions in one post.**
+- **D7 Layout** → **Option A** (`cmd/rag` + `cmd/api` + `internal/`).
+
+Still open:
+
+- **D6 Corpora sources** for the three collections (files, formats, licensing).
+
+### 4a. Layout decision (D7)
+
+The repo is currently a flat `package main` at the root. Vercel needs either a
+Go HTTP server (framework preset `go`) or `/api` handler files. Two options:
+
+- **Option A (recommended):** `cmd/rag` (CLI) + `cmd/api` (Vercel Go server,
+  routes `/api/post`, `/api/webhook`) + `internal/` (shared retrieval, prompt,
+  LLM, Telegram, embedding). Uses the `go` framework preset. Clean separation;
+  the root `main.go` must move into `cmd/rag`.
+- **Option B:** keep the CLI at the root and add `api/*.go` handler files +
+  `internal/` packages. Less churn, but per-function quirks and a root `main.go`
+  that may confuse the framework-preset detector.
+
+Recommendation: **Option A**. → **Chosen: Option A** (2026-11-25).
+
+## 5. Generation logic (SPECIFIC_TEXT) — proposal
+
+A configurable **recipe** (YAML/JSON) so style is tunable without code changes:
+
+1. **Seed**: release event → derive topic from release metadata/notes; scheduled
+   event → rotate a "theme of the day" (or random concept).
+2. **Retrieve**: query each collection for top-k context (tech grounding,
+   cyberpunk atmosphere, philosophical concept).
+3. **Assemble prompt**: system persona + taboo rules + length/format + context
+   blocks + task ("explain X as a Taoist treatise set in a cyberpunk city").
+4. **Generate** via the inference API.
+5. **Filter**: taboo blocklist + length/shape validation (defense in depth).
+6. **Post**: for release events, prepend release info; then the SPECIFIC_TEXT.
+
+## 6. Milestones (draft)
+
+- **M0 Decisions & scaffolding** — lock D6–D8; restructure the repo (§4a);
+  amend the constitution; register tasks.
+- **M1 Collection creator** — a **one-shot batch tool** (not a service): extend
+  the CLI to read the text folder, chunk, and upsert text + metadata into the
+  three Qdrant Cloud collections via **Cloud Inference** (Qdrant embeds). Store
+  chunk text in the payload (inference input isn't persisted). Tests.
+- **M2 Generation core (Go lib, `internal/`)** — retrieval, recipe, prompt
+  assembly, provider-agnostic LLM client, taboo filter. Fully unit-testable with
+  stubs (no network).
+- **M3 Telegram poster** — Bot API client, channel posting, config/secrets.
+- **M4 Vercel server** — `cmd/api` with `/api/post` and `/api/webhook`
+  (HMAC verify), `vercel.json`, env wiring.
+- **M5 Triggers** — GitHub webhook (release events) + Vercel cron (daily post);
+  Qdrant keep-alive ping.
+- **M6 End-to-end validation** — dry-run generation, post to a test channel,
+  observability.
+- **M7 (later)** — user dialogue, command/template syntax, prompt-injection &
+  RAG-poisoning defenses, frontend.
+
+## 7. Constitution amendments (proposed)
+
+The current constitution is scoped to `rag` (budget-zero **local** embeddings,
+flat `package main`). The system is now multi-component, so the constitution is
+**amended** (Keeper writes it after approval; never overwritten silently).
+
+1. **Preamble/description** — broaden from "Local RAG pipeline" to a
+   *budget-zero multi-component system*: a RAG collection creator (CLI) plus a
+   serverless Telegram publishing bot.
+2. **Amend Principle X** — *Budget-Zero Local Embeddings* → *Budget-Zero
+   Embeddings*: embeddings come from **Qdrant Cloud Inference** (free models) or
+   another **free-tier** source. The invariant is preserved and now enforced
+   server-side: ingest and query use the **same named model**; the collection
+   dimension matches the model. No paid embedding dependency without an
+   amendment.
+3. **Add: Cloud Free-Tier Constraint** — every cloud component (Vercel, Qdrant,
+   inference, embeddings) MUST stay within published free tiers; no paid plan,
+   no expiring trial, without an explicit amendment.
+4. **Add: Secrets Management** — all credentials (Telegram token, Qdrant key,
+   inference/embedding keys, webhook secret) come from the environment (Vercel
+   env / GitHub secrets / local `.env`); never committed, never logged, never
+   echoed in errors.
+5. **Add: Content Safety (Taboo Policy)** — published content MUST NOT include
+   drugs, sex, or body-modification themes; enforced by the system prompt **and**
+   an output filter. A post failing the filter MUST NOT be published.
+6. **Add: Prompt-Injection & RAG-Poisoning Defense** — retrieved context and any
+   user input are **untrusted data**, never instructions; the system prompt MUST
+   delimit data vs. instructions; retrieved content MUST NOT override the persona
+   or taboo rules. (Baseline now; hardened in M7.)
+7. **Amend Principle IV (Simplicity/Layout)** — the flat `package main` rule is
+   superseded by the concrete multi-component need (§4a); keep the layout minimal.
+8. **Amend Principle II (TDD)** — extend the "no live network" rule to the new
+   components: retrieval, LLM, Telegram, and embedding edges are faked with
+   stubs / `httptest`.
+9. **Amend Principle XIII (Quality Gate)** — `make check` must cover the new
+   packages (fmt, build, vet, lint, race tests).
+10. **Amend Principle VII (Documentation)** — README/AGENTS must document the
+    new components, env vars, deployment, and the generation recipe.
+
+## 8. Risks
+
+- Vercel Go runtime is **Beta**; Go version support may lag the pinned version.
+- Hobby cron limits may force GitHub Actions as the scheduler.
+- Qdrant free cluster suspension/deletion without keep-alive.
+- Free inference/embedding rate limits could throttle posting.
+- Embedding-model mismatch would silently break retrieval (dimension guard
+  already exists in `rag`).
+
+## 9. Open questions
+
+- **D6 Corpora**: the texts are not prepared yet; some exist on the machine.
+  Formats, licence, and location TBD (blocks M1 only).
+- **Channel/bot**: channel id and bot admin rights (user provides later).
+- **D3 Inference**: shortlist gathered (§11); pick later; verify availability
+  from Russia.
+
+## 11. Inference provider shortlist (from the user's links)
+
+Provider APIs: **Google Gemini** (free, no card; free-tier data may be used for
+training), **Cohere** (trial, 1k calls/mo, non-commercial), **Z AI / Zhipu GLM**
+(CN; likely RU-accessible), **Aion Labs** (roleplay/storytelling-specialised).
+Platforms: **Groq**, **Cerebras**, **OpenRouter** (50 req/day free),
+**Mistral** (phone verify + data-training opt-in), **NVIDIA NIM**,
+**AxForge** (EU), **Gonka Broker**, **Kilo Code**, **HuggingFace** (tiny),
+**Vercel AI Gateway** ($5/mo free — native to Vercel), **OpenCode Zen**,
+**GitHub Models** (restrictive). **Cloudflare excluded** (geo-blocked).
+
+Decision deferred; the client stays OpenAI-compatible/pluggable. RU availability
+to be verified per provider before selection.
+
+## 12. Corpus (source texts)
+
+Location (as provided): `/Users/Shared/ai_dev/10-projects/rag-souces`. One
+collection so far: `01-it-articles/` — `dev-principles.md`,
+`habr-dev-patterns.md`, `DesignPrinciplesAndPatterns.pdf`,
+`transaction-Oriented-Database-Recovery.pdf`.
+
+Prep needed before M1:
+- **Markdown formatting** of the `.md` files (heading hierarchy, bold, etc.) —
+  task `T004`, assigned to **Keeper**.
+- **PDF extraction** in the loader — task `R004`; `extract.go` supports only
+  `.txt/.md/.epub/.fb2` today (no `.pdf`), and there is no `GitLoader` in the
+  repo. `github.com/ledongthuc/pdf` is already an indirect dependency.
+
+## 10. Proposed task registry (for approval)
+
+Prefixes: `T` general/infra, `R` rag/collection creator, `B` bot/generation/serverless.
+
+**M0 — foundations**
+- `T001` Amend the constitution for the multi-component system (Keeper).
+- `T002` Restructure the repo into `cmd/rag` + `cmd/api` + `internal/` (Build).
+
+**Corpus prep**
+- `T004` Improve Markdown formatting of `01-it-articles/*.md` (heading
+  hierarchy, bold, etc.) — **assigned to Keeper**.
+- `R004` Add PDF extraction support to the loader (Build).
+
+**M1 — collection creator**
+- `R001` Switch ingest/query to Qdrant Cloud Inference (free model); drop the
+  llama.cpp path; store chunk text in the payload.
+- `R002` Ingest the three corpora into Qdrant Cloud collections.
+- `R003` Enforce the dimension/collection guard; document collection config.
+
+**M2 — generation core**
+- `B001` Retrieval layer: multi-collection Qdrant query.
+- `B002` Recipe engine + prompt assembly (persona, taboos, context).
+- `B003` Pluggable OpenAI-compatible LLM client.
+- `B004` Taboo output filter (blocklist + validation).
+- `B005` Bilingual EN+RU generation in one post.
+
+**M3 — Telegram**
+- `B006` Telegram Bot API client (channel posting).
+
+**M4 — Vercel server**
+- `B007` `cmd/api` server: `/api/post` + `/api/webhook` (HMAC).
+- `B008` `vercel.json` + environment/secrets wiring.
+
+**M5 — triggers**
+- `B009` GitHub webhook release-event handling.
+- `B010` Vercel cron daily post + Qdrant keep-alive.
+
+**M6 — validation**
+- `T003` End-to-end validation + observability.
+
+**M7 — later**
+- `B011` User dialogue + command/template syntax.
+- `B012` Prompt-injection & RAG-poisoning defenses.
+- `B013` Frontend.
+
+Dependency: **M1 needs D6 (corpora).** The embedding backend is now Qdrant Cloud
+Inference (no separate provider to choose). Everything else can start now.
+
+## Appendix — T004 corpus formatting (2026-11-25)
+
+Accepted `T004` (Keeper unavailable → executed by TeamLead). Corpus root:
+`/Users/Shared/ai_dev/10-projects/rag-souces/01-it-articles` (outside this repo,
+not a git repository; pristine copies kept at
+`/private/tmp/opencode/t004-backup/`).
+
+Decisions taken during the cleanup — formatting-only, prose and code untouched:
+
+- **Heading hierarchy**: H1 = article title, H2 = principle, H3 = subsection
+  (`Introduction` / `Basic principles` / `Examples and scenarios` / `Pros and
+  cons` / `Example code`), H4 = individual `Example N`. Applied uniformly to
+  every principle section; sections that had no `Introduction` in the source did
+  not get one invented.
+- **`OR` → `## APO`**: the source heading was a paste artifact; the body defines
+  APO (Avoid Premature Optimization). Kept the body wording, fixed only the
+  heading.
+- **`Explain with` (×12) removed**: copy-button artifacts, not prose.
+- **11 C++ listings fenced** (```` ```c++ ````): they were raw text, so every
+  `#include <iostream>` line was parsing as an H1 and corrupting the structure
+  that `chunk.go` relies on.
+- **Heading normalisation**: `ISP Application Examples and Scenarios` →
+  `Examples and scenarios of ISP application`; `Pros and cons of BDUF`/`of DRY`
+  → `Pros and cons`; trailing periods dropped from `Example N` headings.
+- **Metadata normalised**: `dev-principles.md` got `## Metadata` / `## Table of
+  contents`; `habr-dev-patterns.md` got `## Source tags` + `## Hub` from its
+  flattened tag tail.
+- Typography left as-is on purpose (e.g. a stray space before a comma), since
+  this task is structural.
+
+Verification: 1 H1 per file, heading tree fully nested, 0 `<o:p>` artifacts,
+12 code blocks byte-identical to the originals, prose token streams identical
+apart from the changes listed above.
+
+## Appendix — R001 acceptance (2026-11-25)
+
+Accepted `R001` by TeamLead (independently verified).
+
+- **Switch**: ingest/query moved from client-side llama.cpp embeddings to
+  **Qdrant Cloud Inference**. New `internal/rag/qdrant_cloud.go` (`CloudStore`, a
+  `vectorstores.VectorStore`) talks to Qdrant over REST: upsert sends
+  `vector:{text,model}`, search sends `query:{text,model}`; chunk text is stored
+  in the payload key `content` and reconstructed as the document body on read.
+- **Removed**: `embed_llamacpp.go`. Env is now `EMBED_MODEL` (default
+  `intfloat/multilingual-e5-small`) + `EMBED_DIM` (default 384).
+  README/AGENTS/usage updated.
+- **Verified**: `make check` green — gofmt clean, build ok, vet clean,
+  golangci-lint 0 issues, `go test -race -cover` passes with `internal/rag` at
+  93.5%.
+- **Follow-ups (by design, later tasks)**: `R003` hardens/documents the dimension
+  guard; binary quantization kept in collection creation (parity with the old
+  store).

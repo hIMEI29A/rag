@@ -1,12 +1,10 @@
-// search.go implements the `rag search` subcommand: it embeds a natural
-// language query with the same local llama.cpp model used for indexing and asks
-// the Qdrant vectorstore for the top-K most similar chunks.
+// search.go implements the `rag search` subcommand: it asks the Qdrant
+// vectorstore for the top-K chunks most similar to a natural-language query.
 //
-// Query embedding (including the mxbai query prompt) is handled by the
-// LlamaCppEmbedder wired into the store in main.go, so this file contains no
-// model or HTTP logic of its own. Optional metadata filters (for example
-// doc_type) are passed through to Qdrant.
-package main
+// Query embedding runs server-side in Qdrant Cloud Inference (see
+// qdrant_cloud.go), so this file contains no model or HTTP logic of its own.
+// Optional metadata filters (for example doc_type) are passed through to Qdrant.
+package rag
 
 import (
 	"context"

@@ -1,60 +1,69 @@
 # rag
 
-Local RAG pipeline for a personal library: it ingests **English literary texts
-(whole books)** and **technical documentation**, chunks them, embeds them
-locally, and stores the vectors in **Qdrant** for semantic search.
+RAG pipeline for a personal library: it ingests **English literary texts
+(whole books)** and **technical documentation**, chunks them, embeds them, and
+stores the vectors in **Qdrant** for semantic search.
 
-Budget = 0: embeddings run on a local **llama.cpp** server. There is no
-HuggingFace and no paid API.
+Budget = 0: embeddings come from **Qdrant Cloud Inference** (free-tier models,
+embedded server-side during both ingest and search). There is no local embedding
+service, no llama.cpp, and no paid API.
+
+## Layout
+
+- `cmd/rag` — the collection creator CLI (`ingest`, `search`).
+- `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`); placeholders
+  until the publishing bot tasks land.
+- `internal/rag` — the shared core (extraction, chunking, the Qdrant Cloud
+  Inference store, CLI dispatch).
 
 ## How it works
 
 ```
-files (.txt .md .epub .fb2)
+files (.txt .md .epub .fb2 .pdf)
         │  extract  (extract.go)
         ▼
    plain text + metadata (title, author)
         │  chunk    (chunk.go: paragraph/sentence-aware, code-fence safe)
         ▼
-     chunks  ── embed (embed_llamacpp.go → local llama-server /v1/embeddings)
+     chunks  ── upsert + embed (qdrant_cloud.go → Qdrant Cloud Inference)
         ▼
    Qdrant collection (one collection, points filtered by doc_type)
 ```
 
-Each point carries `source`, `doc_type` (`book`|`doc`), `title`, `author`,
-`chunk_index` and `content_hash`. Point IDs are deterministic (UUIDv5 of
-`source#chunk_index`), so re-ingesting a file overwrites its chunks instead of
-duplicating them.
+Each point carries the chunk text under `content` plus `source`, `doc_type`
+(`book`|`doc`), `title`, `author`, `chunk_index` and `content_hash`. The chunk
+text is stored in the payload because Qdrant does not persist the inference
+input. Point IDs are deterministic (UUIDv5 of `source#chunk_index`), so
+re-ingesting a file overwrites its chunks instead of duplicating them.
 
-## Embedding backend (required)
+## Embedding backend: Qdrant Cloud Inference
 
-Start llama.cpp with an embedding model and `--embeddings`. This project is
-tuned for `mixedbread-ai/mxbai-embed-large-v1` (**1024-dim**, CLS pooling; a
-retrieval prompt is added to queries only):
+Embeddings are generated server-side by **Qdrant Cloud Inference** with a single
+free-tier model. The default is `intfloat/multilingual-e5-small` (**384-dim**,
+multilingual → good for EN+RU). Enable Cloud Inference for the cluster and pick
+the model in the Qdrant Cloud console's *Inference* tab.
+
+Two rules are load-bearing and enforced by configuration:
+
+- ingest and query MUST use the **same** model, or their vectors live in
+  different spaces;
+- the collection's vector size MUST equal the model's dimension (`EMBED_DIM`).
+
+Qdrant applies any query/passage prefix the model requires automatically, so the
+CLI always sends raw text; the chunk text is additionally stored in the point
+payload under `content`, since the inference input is not persisted.
 
 ```bash
-llama-server \
-  -m /path/to/mxbai-embed-large-v1.Q4_K_M.gguf \
-  --embeddings \
-  --pooling cls \
-  --host 127.0.0.1 \
-  --port 8080 \
-  -c 512
-```
-
-Verify it is up (a server started without `--embeddings` returns HTTP 501):
-
-```bash
-curl -s http://127.0.0.1:8080/v1/embeddings \
-  -H 'Content-Type: application/json' \
-  -d '{"input":"hello","model":"mxbai-embed-large-v1"}'
+export EMBED_MODEL=intfloat/multilingual-e5-small
+export EMBED_DIM=384
 ```
 
 ## Build
 
 ```bash
-go build ./...
-go install ./...     # installs the `rag` binary
+go build ./...                 # build every package, including cmd/rag and cmd/api
+go install ./cmd/rag           # installs the `rag` binary
+go run ./cmd/rag ingest ./docs # run the CLI without installing
 ```
 
 ## Usage
@@ -69,15 +78,16 @@ rag search --doc-type doc "how to configure the client"
 rag search --limit 10 "binary quantization"
 ```
 
-Supported formats: `.txt`, `.md`, `.epub`, `.fb2`.
+Supported formats: `.txt`, `.md`, `.epub`, `.fb2`, `.pdf` (PDF text is read
+with the pure-Go `github.com/ledongthuc/pdf` reader and classified `doc` by
+default).
 
 ## Environment
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LLAMA_EMBED_URL` | `http://127.0.0.1:8080` | llama.cpp base URL |
-| `EMBED_MODEL` | `mxbai-embed-large-v1` | model name sent to the server |
-| `EMBED_QUERY_PREFIX` | mxbai retrieval prompt | prompt prepended to queries only |
+| `EMBED_MODEL` | `intfloat/multilingual-e5-small` | Qdrant Cloud Inference model |
+| `EMBED_DIM` | `384` | model output dimension (must match the collection) |
 | `QDRANT_HOST` | — (required) | Qdrant endpoint (scheme added if missing) |
 | `QDRANT_API_KEY` | — | API key for Qdrant Cloud |
 | `QDRANT_COLLECTION` | `library` | default collection (overridden by `--collection`) |
@@ -88,7 +98,10 @@ A local `.env` file is loaded if present; it is optional.
 
 ## Notes
 
-- Ingest and search must use the **same** embedding model, otherwise query and
-  document vectors live in different spaces.
-- The Qdrant collection is created automatically on first ingest with
-  cosine distance and the embedder's dimension (1024 for mxbai).
+- Ingest and search must use the **same** Cloud Inference model, and the
+  collection vector size must equal `EMBED_DIM`, otherwise query and document
+  vectors live in different spaces.
+- The Qdrant collection is created automatically on first ingest with cosine
+  distance, `EMBED_DIM` (default 384) and binary quantization enabled for the
+  free tier.
+- Query embedding happens server-side: `rag search` sends the query as text.

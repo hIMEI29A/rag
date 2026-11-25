@@ -1,19 +1,16 @@
-package main
+package rag
 
 import (
 	"context"
 	"flag"
 	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/sevigo/goframe/embeddings"
 	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/vectorstores"
 )
@@ -23,7 +20,7 @@ import (
 func swapStore(t *testing.T, st vectorstores.VectorStore, err error) {
 	t.Helper()
 	prev := openVectorStore
-	openVectorStore = func(string, *slog.Logger, embeddings.Embedder, url.URL, string) (vectorstores.VectorStore, error) {
+	openVectorStore = func(string, *slog.Logger, string, int, url.URL, string) (vectorstores.VectorStore, error) {
 		return st, err
 	}
 	t.Cleanup(func() { openVectorStore = prev })
@@ -259,9 +256,7 @@ func TestRunMissingQdrantHost(t *testing.T) {
 }
 
 func TestRunUnknownCommand(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	t.Setenv("QDRANT_HOST", "http://127.0.0.1:6334")
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 
 	var err error
 	captureOutput(t, func() { err = run(discardLogger(), []string{"bogus"}) })
@@ -270,23 +265,7 @@ func TestRunUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestRunEmbedBackendNotReady(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotImplemented)
-	}))
-	defer srv.Close()
-
-	t.Setenv("QDRANT_HOST", "http://127.0.0.1:6334")
-	t.Setenv("LLAMA_EMBED_URL", srv.URL)
-
-	err := run(discardLogger(), []string{"search", "hello"})
-	if err == nil || !strings.Contains(err.Error(), "embedding backend not ready") {
-		t.Fatalf("err = %v, want backend not ready", err)
-	}
-}
-
 func TestRunIngestEndToEnd(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	qdrant, _ := newDeleteCounter(t)
 	preserveQdrantGlobals(t)
 	store := &stubStore{}
@@ -296,7 +275,6 @@ func TestRunIngestEndToEnd(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "note.md"), "# Note\n\nSome searchable content.")
 
 	t.Setenv("QDRANT_HOST", qdrant.URL)
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 
 	if err := run(discardLogger(), []string{"ingest", dir}); err != nil {
 		t.Fatal(err)
@@ -307,14 +285,12 @@ func TestRunIngestEndToEnd(t *testing.T) {
 }
 
 func TestRunSearchEndToEnd(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	store := &stubStore{searchDocs: []schema.Document{
 		schema.NewDocument("hit content", map[string]any{"source": "a.md", "doc_type": "doc"}),
 	}}
 	swapStore(t, store, nil)
 
 	t.Setenv("QDRANT_HOST", "http://127.0.0.1:6334")
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 
 	var err error
 	out := captureStdout(t, func() { err = run(discardLogger(), []string{"search", "hello", "world"}) })
@@ -334,12 +310,10 @@ func TestRunSearchEndToEnd(t *testing.T) {
 }
 
 func TestRunSearchDocTypeFilter(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	store := &stubStore{}
 	swapStore(t, store, nil)
 
 	t.Setenv("QDRANT_HOST", "http://127.0.0.1:6334")
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 
 	captureStdout(t, func() {
 		if err := run(discardLogger(), []string{"search", "--doc-type", "book", "q"}); err != nil {
@@ -357,9 +331,7 @@ func TestRunSearchDocTypeFilter(t *testing.T) {
 }
 
 func TestRunStoreInitErrors(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	t.Setenv("QDRANT_HOST", "http://127.0.0.1:6334")
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 
 	swapStore(t, nil, errBoom)
 
@@ -369,27 +341,25 @@ func TestRunStoreInitErrors(t *testing.T) {
 }
 
 func TestCmdIngestNoPaths(t *testing.T) {
-	err := cmdIngest(context.Background(), discardLogger(), nil, url.URL{}, nil)
+	err := cmdIngest(context.Background(), discardLogger(), url.URL{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "usage: rag ingest") {
 		t.Fatalf("err = %v, want usage", err)
 	}
 }
 
 func TestCmdSearchEmptyQuery(t *testing.T) {
-	err := cmdSearch(context.Background(), nil, url.URL{}, nil)
+	err := cmdSearch(context.Background(), url.URL{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "usage: rag search") {
 		t.Fatalf("err = %v, want usage", err)
 	}
 }
 
 func TestCmdSearchSearchError(t *testing.T) {
-	be := newEmbedBackend(t, 4)
 	store := &stubStore{searchErr: errBoom}
 	swapStore(t, store, nil)
 	t.Setenv("QDRANT_HOST", "")
 
-	embedder := NewLlamaCppEmbedder(be.URL, "m", "")
-	err := cmdSearch(context.Background(), embedder, url.URL{Host: "127.0.0.1:6334"}, []string{"q"})
+	err := cmdSearch(context.Background(), url.URL{Host: "127.0.0.1:6334"}, []string{"q"})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want boom", err)
 	}

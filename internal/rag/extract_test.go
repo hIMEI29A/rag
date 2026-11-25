@@ -1,8 +1,9 @@
-package main
+package rag
 
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +14,12 @@ import (
 )
 
 func TestIsSupported(t *testing.T) {
-	for _, p := range []string{"a.txt", "a.md", "a.epub", "a.fb2", "A.MD", "dir/B.FB2"} {
+	for _, p := range []string{"a.txt", "a.md", "a.epub", "a.fb2", "a.pdf", "A.MD", "A.PDF", "dir/B.FB2"} {
 		if !isSupported(p) {
 			t.Errorf("isSupported(%q) = false, want true", p)
 		}
 	}
-	for _, p := range []string{"a.pdf", "a", "a.docx", ""} {
+	for _, p := range []string{"a.docx", "a", "a.rtf", ""} {
 		if isSupported(p) {
 			t.Errorf("isSupported(%q) = true, want false", p)
 		}
@@ -75,7 +76,7 @@ func TestHTMLToText(t *testing.T) {
 
 func TestExtractFileUnsupported(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "a.pdf")
+	p := filepath.Join(dir, "a.docx")
 	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -318,5 +319,67 @@ func TestExtractFB2Windows1251(t *testing.T) {
 	}
 	if !strings.Contains(doc.Text, "Привет мир") {
 		t.Errorf("text = %q", doc.Text)
+	}
+}
+
+// buildPDF assembles a minimal single-page PDF whose content stream shows text.
+// The cross-reference offsets are computed as the objects are written so the
+// reader can locate them.
+func buildPDF(t *testing.T, text string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	offsets := make([]int, 6) // 1..5
+	buf.WriteString("%PDF-1.1\n")
+	obj := func(n int, body string) {
+		offsets[n] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", n, body)
+	}
+	obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	stream := "BT /F1 24 Tf 72 700 Td (" + text + ") Tj ET"
+	obj(4, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	obj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n")
+	buf.WriteString("0000000000 65535 f \n")
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[i])
+	}
+	buf.WriteString("trailer\n<< /Size 6 /Root 1 0 R >>\n")
+	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+func TestExtractPDF(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Paper Title.pdf")
+	if err := os.WriteFile(p, buildPDF(t, "Hello PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := extractFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Title != "Paper Title" {
+		t.Errorf("title = %q, want Paper Title", doc.Title)
+	}
+	if doc.DocType != "doc" {
+		t.Errorf("doc_type = %q, want doc", doc.DocType)
+	}
+	if !strings.Contains(doc.Text, "Hello PDF") {
+		t.Errorf("text = %q, want it to contain %q", doc.Text, "Hello PDF")
+	}
+}
+
+func TestExtractPDFNotAPDF(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bad.pdf")
+	if err := os.WriteFile(p, []byte("definitely not a pdf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractPDF(p); err == nil || !strings.Contains(err.Error(), "open pdf") {
+		t.Fatalf("err = %v, want open pdf", err)
 	}
 }

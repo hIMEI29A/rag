@@ -1,30 +1,33 @@
-package main
+package rag
 
-const usageText = `rag — ingest and search a local library with Qdrant
+const usageText = `rag — ingest and search a personal library with Qdrant
 
 USAGE
   rag <command> [flags] [args]
 
 COMMANDS
   ingest    Extract, chunk and upsert files/directories into Qdrant
-  search    Embed a query and return the top-K most similar chunks
+  search    Return the top-K chunks most similar to a query
   help      Print this message
 
 Run "rag <command> -h" for command-specific flags.
 
 PIPELINE
   rag ingests English literary texts (whole books) and technical
-  documentation. Supported formats: .txt, .md, .epub, .fb2. Files are
-  chunked, embedded locally with llama.cpp, and stored in a single Qdrant
-  collection; each point carries source, doc_type (book|doc), title,
-  author, chunk_index and content_hash so results can be filtered.
+  documentation. Supported formats: .txt, .md, .epub, .fb2, .pdf. Files are
+  chunked and upserted into a single Qdrant collection; each point carries the
+  chunk text plus source, doc_type (book|doc), title, author, chunk_index and
+  content_hash so results can be filtered.
+
+  Embeddings are produced server-side by Qdrant Cloud Inference with a single
+  free-tier model, so no local embedding service is required. Ingest and search
+  MUST use the same model, and the collection's vector size MUST equal EMBED_DIM.
 
 ENVIRONMENT
-  LLAMA_EMBED_URL       llama.cpp server base URL (default http://127.0.0.1:8080).
-                        Must be started with --embeddings.
-  EMBED_MODEL           Model name sent to the server (default mxbai-embed-large-v1).
-  EMBED_QUERY_PREFIX    Prompt prepended to queries only
-                        (default "Represent this sentence for searching relevant passages: ").
+  EMBED_MODEL           Qdrant Cloud Inference model
+                        (default intfloat/multilingual-e5-small).
+  EMBED_DIM             Model output dimension; must match the collection
+                        (default 384).
   QDRANT_HOST           Qdrant endpoint (required). The "https://" scheme is
                         added automatically if missing.
   QDRANT_API_KEY        API key for Qdrant Cloud.
@@ -36,14 +39,16 @@ ENVIRONMENT
 COMMAND: rag ingest
 
   Walks the given paths, extracts text, splits it into overlapping chunks and
-  upserts them. Point IDs are deterministic, so re-running overwrites chunks
-  instead of duplicating them; with --replace the file's old points are removed
-  first, so shrinking a file leaves no stale chunks.
+  upserts them. Qdrant Cloud Inference embeds each chunk server-side. Point IDs
+  are deterministic, so re-running overwrites chunks instead of duplicating
+  them; with --replace the file's old points are removed first, so shrinking a
+  file leaves no stale chunks.
 
   Flags:
     --collection string    Qdrant collection name (default: QDRANT_COLLECTION or "library").
     --doc-type string      Override doc_type for every file (book|doc).
-                           Default is inferred: .epub/.fb2 -> book, .txt/.md -> doc.
+                           Default is inferred: .epub/.fb2 -> book,
+                           .txt/.md/.pdf -> doc.
     --replace              Delete existing points per source first (default true).
     --batch-size int       Documents per upsert batch (default 32).
     --chunk-tokens int     Max chunk size in tokens (default 512).
@@ -56,8 +61,9 @@ COMMAND: rag ingest
 
 COMMAND: rag search
 
-  Embeds the query with the same model used for indexing and asks Qdrant for
-  the top-K most similar chunks, printing each chunk with its metadata.
+  Embeds the query server-side with the same model used for indexing and asks
+  Qdrant for the top-K most similar chunks, printing each chunk with its
+  metadata.
 
   Flags:
     --collection string    Qdrant collection name (default: QDRANT_COLLECTION or "library").
@@ -73,17 +79,14 @@ COMMAND: rag search
     rag search --limit 10 "binary quantization in vector search"
 
 NOTES
-  - Embeddings are local and free: llama.cpp must be running the
-    mxbai-embed-large-v1 GGUF with --embeddings (1024-dim, CLS pooling).
-    Example:
-      llama-server -m mxbai-embed-large-v1.Q4_K_M.gguf \
-        --embeddings --pooling cls --host 127.0.0.1 --port 8080 -c 512
-  - The same model must be used for ingest and search, otherwise query and
-    document vectors live in different spaces.
+  - Embeddings come from Qdrant Cloud Inference (free-tier models), embedded
+    server-side during both ingest and search. No local server is needed.
+  - The same model MUST be used for ingest and search, and the collection's
+    vector size MUST equal EMBED_DIM, otherwise query and document vectors live
+    in different spaces.
   - rag search prints results to stdout and diagnostics to stderr.
 
 EXIT CODES
   0   Success.
-  1   Any error: missing env vars, embedding backend down, Qdrant error,
-      invalid flags.
+  1   Any error: missing env vars, Qdrant error, invalid flags.
 `

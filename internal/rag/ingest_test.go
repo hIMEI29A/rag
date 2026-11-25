@@ -1,4 +1,4 @@
-package main
+package rag
 
 import (
 	"errors"
@@ -70,7 +70,7 @@ func TestCollectFilesSingleFile(t *testing.T) {
 
 func TestCollectFilesUnsupported(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "a.pdf")
+	p := filepath.Join(dir, "a.docx")
 	writeFile(t, p, "hi")
 
 	if _, err := collectFiles([]string{p}); err == nil || !strings.Contains(err.Error(), "unsupported") {
@@ -89,7 +89,7 @@ func TestCollectFilesWalksDirectory(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.md"), "a")
 	writeFile(t, filepath.Join(dir, ".hidden.md"), "hidden")
 	writeFile(t, filepath.Join(dir, "sub", "b.txt"), "b")
-	writeFile(t, filepath.Join(dir, "skip.pdf"), "pdf")
+	writeFile(t, filepath.Join(dir, "skip.docx"), "docx")
 
 	got, err := collectFiles([]string{dir})
 	if err != nil {
@@ -102,7 +102,7 @@ func TestCollectFilesWalksDirectory(t *testing.T) {
 	if !names["a.md"] || !names["b.txt"] {
 		t.Errorf("missing supported files: %#v", got)
 	}
-	if names[".hidden.md"] || names["skip.pdf"] {
+	if names[".hidden.md"] || names["skip.docx"] {
 		t.Errorf("collected files that should be skipped: %#v", got)
 	}
 }

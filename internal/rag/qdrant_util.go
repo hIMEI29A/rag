@@ -21,7 +21,7 @@
 // cluster. Keep these helpers thin: any richer filtering logic belongs in
 // the indexer, and if goframe ever exposes these operations natively these
 // functions should be replaced by the upstream API.
-package main
+package rag
 
 import (
 	"bytes"

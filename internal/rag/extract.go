@@ -1,12 +1,13 @@
 // extract.go turns supported input files into plain text plus a little
-// bibliographic metadata. Supported formats: .txt, .md, .epub, .fb2.
+// bibliographic metadata. Supported formats: .txt, .md, .epub, .fb2, .pdf.
 //
 // EPUB is a zip archive: META-INF/container.xml points at an OPF package that
 // lists the metadata (title, author) and the spine order of XHTML documents;
 // each document is reduced to text with goquery. FB2 is a single XML file with
 // book-title/author and body sections. Both are common for English literary
-// texts; .md/.txt cover technical documentation.
-package main
+// texts; .md/.txt cover technical documentation and .pdf is handled via a
+// pure-Go reader (see extractPDF).
+package rag
 
 import (
 	"archive/zip"
@@ -20,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/ledongthuc/pdf"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/transform"
 )
@@ -39,6 +41,7 @@ var supportedExts = map[string]bool{
 	".md":   true,
 	".epub": true,
 	".fb2":  true,
+	".pdf":  true,
 }
 
 func isSupported(path string) bool {
@@ -61,6 +64,8 @@ func extractFile(p string) (*extractedDoc, error) {
 		return extractEPUB(p)
 	case ".fb2":
 		return extractFB2(p)
+	case ".pdf":
+		return extractPDF(p)
 	default:
 		return nil, fmt.Errorf("unsupported file type %q", ext)
 	}
@@ -252,6 +257,50 @@ func collectFB2(s fb2Section, sb *strings.Builder) {
 	for _, sub := range s.Subsecs {
 		collectFB2(sub, sb)
 	}
+}
+
+// --- PDF -------------------------------------------------------------------
+
+// extractPDF reads the text of every page in a PDF. The reader cannot hand back
+// document metadata, so the title falls back to the file name; PDFs are treated
+// as technical documents ("doc") and can be reclassified with --doc-type.
+func extractPDF(p string) (*extractedDoc, error) {
+	text, err := pdfToText(p)
+	if err != nil {
+		return nil, err
+	}
+	return &extractedDoc{
+		Title:   baseNameNoExt(p),
+		DocType: "doc",
+		Text:    text,
+	}, nil
+}
+
+// pdfToText extracts the plain text from a PDF. The third-party reader panics
+// on some malformed files, so a recover converts those panics into errors and
+// the caller skips the file rather than crashing the whole run.
+func pdfToText(p string) (text string, err error) {
+	f, r, err := pdf.Open(p)
+	if err != nil {
+		return "", fmt.Errorf("open pdf: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("parse pdf %s: %v", filepath.Base(p), rec)
+		}
+	}()
+
+	raw, err := r.GetPlainText()
+	if err != nil {
+		return "", fmt.Errorf("parse pdf: %w", err)
+	}
+	b, err := io.ReadAll(io.LimitReader(raw, maxExtractBytes))
+	if err != nil {
+		return "", err
+	}
+	return cleanText(string(b)), nil
 }
 
 // charsetReader lets encoding/xml decode the legacy single-byte encodings that

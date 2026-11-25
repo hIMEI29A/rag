@@ -12,7 +12,7 @@
 //
 // Token counts come from the heuristicTokenizer (see tokenizer.go), which is a
 // rune/ratio estimate and needs no external tokenizer.
-package main
+package rag
 
 import (
 	"regexp"

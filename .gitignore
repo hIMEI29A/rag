@@ -28,6 +28,10 @@ credentials.json
 .idea
 notes/
 bin/
-rag
+/rag
 # pnpm noise
 .pnpm-debug.log
+
+# qi project scaffolding & coverage report
+.qi-project.yaml
+coverage.html

@@ -1,9 +1,8 @@
-package main
+package rag
 
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,21 +78,12 @@ func TestSearchSimilarValidation(t *testing.T) {
 // --- vstore.go gaps --------------------------------------------------------
 
 func TestNewVectorStore(t *testing.T) {
-	prevLogger := slog.Default()
-	slog.SetDefault(discardLogger())
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
-
-	embedder := NewLlamaCppEmbedder("http://127.0.0.1:1", "m", "")
-
-	// A concrete host builds a store without contacting the server.
-	store, err := NewVectorStore("lib", discardLogger(), embedder, url.URL{Scheme: "http", Host: "127.0.0.1:6334"}, "")
+	store, err := NewVectorStore("lib", discardLogger(), defaultEmbedModel, defaultEmbedDim, url.URL{Scheme: "http", Host: "127.0.0.1:6333"}, "key")
 	if err != nil || store == nil {
 		t.Fatalf("NewVectorStore = %v, %v", store, err)
 	}
-
-	// An empty host uses the client defaults.
-	if store, err := NewVectorStore("lib", discardLogger(), embedder, url.URL{}, ""); err != nil || store == nil {
-		t.Fatalf("NewVectorStore(default) = %v, %v", store, err)
+	if _, ok := store.(*CloudStore); !ok {
+		t.Errorf("NewVectorStore returned %T, want *CloudStore", store)
 	}
 }
 
@@ -155,7 +145,7 @@ func TestExtractEPUBMissingSpineFile(t *testing.T) {
 
 func TestCmdIngestFlagError(t *testing.T) {
 	captureOutput(t, func() {
-		if err := cmdIngest(context.Background(), discardLogger(), nil, url.URL{}, []string{"--nope"}); err == nil {
+		if err := cmdIngest(context.Background(), discardLogger(), url.URL{}, []string{"--nope"}); err == nil {
 			t.Error("expected a flag parsing error")
 		}
 	})
@@ -163,7 +153,7 @@ func TestCmdIngestFlagError(t *testing.T) {
 
 func TestCmdSearchFlagError(t *testing.T) {
 	_, stderr := captureOutput(t, func() {
-		if err := cmdSearch(context.Background(), nil, url.URL{}, []string{"--nope", "q"}); err == nil {
+		if err := cmdSearch(context.Background(), url.URL{}, []string{"--nope", "q"}); err == nil {
 			t.Error("expected a flag parsing error")
 		}
 	})
@@ -176,7 +166,7 @@ func TestCmdIngestStoreError(t *testing.T) {
 	dir := t.TempDir()
 	swapStore(t, nil, errBoom)
 
-	err := cmdIngest(context.Background(), discardLogger(), nil, url.URL{Host: "127.0.0.1:6334"}, []string{dir})
+	err := cmdIngest(context.Background(), discardLogger(), url.URL{Host: "127.0.0.1:6334"}, []string{dir})
 	if err == nil || !strings.Contains(err.Error(), "init qdrant store") {
 		t.Fatalf("err = %v, want store init error", err)
 	}
@@ -198,7 +188,7 @@ func TestMainFunction(t *testing.T) {
 	// "help" takes the success path through run and returns without exiting;
 	// main must not call os.Exit for it.
 	os.Args = []string{"rag", "help"}
-	out, _ := captureOutput(t, func() { main() })
+	out, _ := captureOutput(t, func() { Main() })
 	if !strings.Contains(out, "USAGE") {
 		t.Errorf("main(help) stdout = %q, want usage", out)
 	}
@@ -210,7 +200,7 @@ func TestMainExitsOnError(t *testing.T) {
 	if os.Getenv("RAG_MAIN_EXIT_HELPER") == "1" {
 		_ = os.Setenv("QDRANT_HOST", "")
 		os.Args = []string{"rag", "search", "q"}
-		main()
+		Main()
 		return
 	}
 
@@ -223,25 +213,6 @@ func TestMainExitsOnError(t *testing.T) {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		t.Fatalf("exit = %v, want code 1", err)
-	}
-}
-
-// TestAddDocumentsBatchedConcreteStore covers the *qdrant.Store fast path. The
-// store is built with a nil embedder so AddDocumentsBatch fails fast, before
-// any network I/O.
-func TestAddDocumentsBatchedConcreteStore(t *testing.T) {
-	prev := slog.Default()
-	slog.SetDefault(discardLogger())
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	store, err := NewVectorStore("lib", discardLogger(), nil, url.URL{Scheme: "http", Host: "127.0.0.1:6334"}, "")
-	if err != nil {
-		t.Fatalf("NewVectorStore: %v", err)
-	}
-
-	err = addDocumentsBatched(context.Background(), store, discardLogger(), makeDocs(2), 1)
-	if err == nil {
-		t.Fatal("expected an error from a store without an embedder")
 	}
 }
 
@@ -345,8 +316,6 @@ func TestIngestPathsAuthorMetadata(t *testing.T) {
 // --- main.go: unparsable QDRANT_HOST ---------------------------------------
 
 func TestRunBadQdrantURL(t *testing.T) {
-	be := newEmbedBackend(t, 4)
-	t.Setenv("LLAMA_EMBED_URL", be.URL)
 	// A raw "%zz" escape makes url.Parse fail after the scheme is prefixed.
 	t.Setenv("QDRANT_HOST", "host/%zz")
 

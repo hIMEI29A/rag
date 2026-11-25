@@ -1,12 +1,14 @@
 // ingest.go implements `rag ingest`: it walks the given files/directories,
-// extracts text (.txt/.md/.epub/.fb2), chunks it, and upserts the chunks into a
-// single Qdrant collection with rich metadata.
+// extracts text (.txt/.md/.epub/.fb2/.pdf), chunks it, and upserts the chunks
+// into a single Qdrant collection with rich metadata. Qdrant Cloud Inference
+// embeds each chunk server-side, and the store also writes the chunk text into
+// the point payload (see qdrant_cloud.go).
 //
 // Point IDs are deterministic (UUIDv5 of "source#chunk_index"), so re-ingesting
 // the same file overwrites its chunks instead of duplicating them. With
 // --replace (the default) the file's existing points are also deleted first, so
 // shrinking a file cannot leave stale chunks behind.
-package main
+package rag
 
 import (
 	"context"
@@ -25,7 +27,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/vectorstores"
-	"github.com/sevigo/goframe/vectorstores/qdrant"
 )
 
 type ingestOptions struct {
@@ -172,9 +173,8 @@ func collectFiles(paths []string) ([]string, error) {
 	return files, nil
 }
 
-// addDocumentsBatched embeds and upserts documents in parallel batches. It uses
-// the concrete qdrant store when available to reuse one batched upsert call per
-// batch, and falls back to the generic interface otherwise.
+// addDocumentsBatched upserts documents in parallel batches. The store embeds
+// each batch (Qdrant Cloud Inference) and writes it in a single upsert call.
 func addDocumentsBatched(
 	ctx context.Context,
 	store vectorstores.VectorStore,
@@ -200,8 +200,7 @@ func addDocumentsBatched(
 	}
 	close(batches)
 
-	qStore, ok := store.(*qdrant.Store)
-	workers := 4
+	const workers = 4
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
@@ -223,13 +222,9 @@ func addDocumentsBatched(
 		go func() {
 			defer wg.Done()
 			for batch := range batches {
-				if ok {
-					_, err := qStore.AddDocumentsBatch(ctx, batch, nil)
+				if _, err := store.AddDocuments(ctx, batch); err != nil {
 					record(err)
-					continue
 				}
-				_, err := store.AddDocuments(ctx, batch)
-				record(err)
 			}
 		}()
 	}

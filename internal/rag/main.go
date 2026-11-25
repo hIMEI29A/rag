@@ -1,28 +1,29 @@
-// Package main implements a RAG (Retrieval-Augmented Generation) CLI that
+// Package rag implements a RAG (Retrieval-Augmented Generation) CLI that
 // ingests English literary texts and technical documentation into a Qdrant
 // vector database and performs semantic search over the resulting chunks.
 //
-// Embeddings are produced locally by a llama.cpp server (budget = 0): no
-// HuggingFace and no paid APIs. The server must be started with `--embeddings`;
-// see embed_llamacpp.go and README.md.
+// Embeddings come from Qdrant Cloud Inference (budget = 0): Qdrant embeds both
+// documents and queries server-side with a single free-tier model, so no local
+// embedding service is required. See qdrant_cloud.go and README.md.
 //
 // # Commands
 //
 //	rag ingest [flags] <path...>  — extract, chunk and upsert files/directories
-//	rag search [flags] <query>    — embed a query and print the top-K chunks
+//	rag search [flags] <query>    — search the collection and print the top-K chunks
 //	rag help                      — print usage
+//
+// The collection creator is invoked by the cmd/rag binary.
 //
 // # Environment
 //
-//	LLAMA_EMBED_URL    — llama.cpp base URL (default http://127.0.0.1:8080)
-//	EMBED_MODEL        — model name sent to the server (default mxbai-embed-large-v1)
-//	EMBED_QUERY_PREFIX — query-only prompt (default the mxbai retrieval prompt)
+//	EMBED_MODEL        — Qdrant Cloud Inference model (default intfloat/multilingual-e5-small)
+//	EMBED_DIM          — model output dimension, must match the collection (default 384)
 //	QDRANT_HOST        — Qdrant endpoint (required; scheme added if missing)
 //	QDRANT_API_KEY     — API key for Qdrant Cloud
 //	QDRANT_COLLECTION  — default collection (overridden by --collection)
 //	CHUNK_TOKENS       — max chunk size in tokens (default 512)
 //	CHUNK_OVERLAP_TOKENS — overlap between chunks in tokens (default 64)
-package main
+package rag
 
 import (
 	"context"
@@ -49,7 +50,10 @@ var (
 // in-memory store without a live Qdrant server.
 var openVectorStore = NewVectorStore
 
-func main() {
+// Main is the collection creator CLI entry point. It loads the optional .env
+// file, installs the default logger, dispatches to the requested subcommand and
+// exits non-zero on error. It is called by the cmd/rag binary.
+func Main() {
 	// .env is optional: fall back to the process environment when absent.
 	_ = godotenv.Load()
 
@@ -93,17 +97,8 @@ func run(logger *slog.Logger, args []string) error {
 		return fmt.Errorf("QDRANT_HOST is required")
 	}
 
-	embedURL := getenvDefault("LLAMA_EMBED_URL", "http://127.0.0.1:8080")
-	embedModel := getenvDefault("EMBED_MODEL", "mxbai-embed-large-v1")
-	queryPrefix := getenvDefault("EMBED_QUERY_PREFIX",
-		"Represent this sentence for searching relevant passages: ")
-
-	embedder := NewLlamaCppEmbedder(embedURL, embedModel, queryPrefix)
-	dim, err := embedder.GetDimension(ctx)
-	if err != nil {
-		return fmt.Errorf("embedding backend not ready at %s (start llama-server with --embeddings): %w", embedURL, err)
-	}
-	logger.Info("embedding backend ready", "url", embedURL, "model", embedModel, "dim", dim)
+	logger.Info("using Qdrant Cloud Inference",
+		"model", embedModelName(), "dim", embedDim())
 
 	qURL, err := url.Parse(qdrantBaseURL)
 	if err != nil {
@@ -112,9 +107,9 @@ func run(logger *slog.Logger, args []string) error {
 
 	switch args[0] {
 	case "ingest":
-		return cmdIngest(ctx, logger, embedder, *qURL, args[1:])
+		return cmdIngest(ctx, logger, *qURL, args[1:])
 	case "search":
-		return cmdSearch(ctx, embedder, *qURL, args[1:])
+		return cmdSearch(ctx, *qURL, args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		return usage()
@@ -143,7 +138,7 @@ func newIngestFlags() (*flag.FlagSet, *ingestFlags) {
 	return fs, f
 }
 
-func cmdIngest(ctx context.Context, logger *slog.Logger, embedder *LlamaCppEmbedder, qURL url.URL, args []string) error {
+func cmdIngest(ctx context.Context, logger *slog.Logger, qURL url.URL, args []string) error {
 	fs, f := newIngestFlags()
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -153,7 +148,7 @@ func cmdIngest(ctx context.Context, logger *slog.Logger, embedder *LlamaCppEmbed
 		return fmt.Errorf("usage: rag ingest [flags] <path...>")
 	}
 
-	store, err := openVectorStore(*f.collection, logger, embedder, qURL, qdrantAPIKey)
+	store, err := openVectorStore(*f.collection, logger, embedModelName(), embedDim(), qURL, qdrantAPIKey)
 	if err != nil {
 		return fmt.Errorf("init qdrant store: %w", err)
 	}
@@ -186,7 +181,7 @@ func newSearchFlags() (*flag.FlagSet, *searchFlags) {
 	return fs, f
 }
 
-func cmdSearch(ctx context.Context, embedder *LlamaCppEmbedder, qURL url.URL, args []string) error {
+func cmdSearch(ctx context.Context, qURL url.URL, args []string) error {
 	fs, f := newSearchFlags()
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -196,7 +191,7 @@ func cmdSearch(ctx context.Context, embedder *LlamaCppEmbedder, qURL url.URL, ar
 		return fmt.Errorf("usage: rag search [flags] <query>")
 	}
 
-	store, err := openVectorStore(*f.collection, slog.Default(), embedder, qURL, qdrantAPIKey)
+	store, err := openVectorStore(*f.collection, slog.Default(), embedModelName(), embedDim(), qURL, qdrantAPIKey)
 	if err != nil {
 		return fmt.Errorf("init qdrant store: %w", err)
 	}
@@ -257,6 +252,17 @@ func usage() error {
 
 func defaultCollectionName() string {
 	return getenvDefault("QDRANT_COLLECTION", "library")
+}
+
+// embedModelName returns the Qdrant Cloud Inference model to embed with.
+func embedModelName() string {
+	return getenvDefault("EMBED_MODEL", defaultEmbedModel)
+}
+
+// embedDim returns the output dimension of embedModelName; it MUST match the
+// collection's vector size.
+func embedDim() int {
+	return envInt("EMBED_DIM", defaultEmbedDim)
 }
 
 func normalizeQdrantURL(raw string) string {

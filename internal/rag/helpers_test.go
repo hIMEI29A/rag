@@ -1,12 +1,8 @@
-package main
+package rag
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"sync"
-	"testing"
 
 	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/vectorstores"
@@ -98,45 +94,4 @@ func (s *stubStore) calls() []searchCall {
 	out := make([]searchCall, len(s.searchIn))
 	copy(out, s.searchIn)
 	return out
-}
-
-// embedBackend is a fake llama.cpp /v1/embeddings server that returns a
-// constant-dimension vector per input and counts the requests it receives.
-type embedBackend struct {
-	*httptest.Server
-
-	dim      int
-	mu       sync.Mutex
-	requests int
-}
-
-func newEmbedBackend(t *testing.T, dim int) *embedBackend {
-	t.Helper()
-	be := &embedBackend{dim: dim}
-	be.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		be.mu.Lock()
-		be.requests++
-		be.mu.Unlock()
-
-		var req llamaEmbedRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		resp := llamaEmbedResponse{}
-		for i := range req.Input {
-			vec := make([]float32, dim)
-			if dim > 0 {
-				vec[0] = 1
-			}
-			resp.Data = append(resp.Data, struct {
-				Index     int       `json:"index"`
-				Embedding []float32 `json:"embedding"`
-			}{Index: i, Embedding: vec})
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-	t.Cleanup(be.Close)
-	return be
 }

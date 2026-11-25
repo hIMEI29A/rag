@@ -1,0 +1,75 @@
+# Task registry
+
+The single source of truth for task state in this repository. Every task — done
+or planned — appears here exactly once. The plan log holds design rationale and
+history only; it does not carry task status or a backlog.
+
+Plan location for this project: `.opencode/plan/YYYY-MM-DD-<topic>.md` (the
+pre-existing convention, retained). The active design plan is
+`.opencode/plan/2026-11-25-telegram-rag-bot.md`; tasks below are grouped and
+ordered by that plan's milestones (M0–M7). A task is marked `[X]` the moment it
+is accepted.
+
+## Format
+
+- [X] <PREFIX><NNN> - <SHORT_DESCRIPTION>   completed
+- [ ] <PREFIX><NNN> - <SHORT_DESCRIPTION>   planned
+
+The prefix names the group/area (see the legend); the number is zero-padded to
+three digits. Identifiers are stable: never renumber, never reuse a retired
+identifier.
+
+## Legend
+
+| Prefix | Area |
+|---|---|
+| `T` | General tasks |
+| `R` | rag / collection creator |
+| `B` | bot / generation / serverless |
+
+## M0 — Decisions & scaffolding
+
+- [X] T001 - Amend the constitution for the multi-component system
+- [X] T002 - Restructure the repo into `cmd/rag` + `cmd/api` + `internal/`
+
+## Corpus prep
+
+- [X] T004 - Improve Markdown formatting of `01-it-articles/*.md` (heading hierarchy, bold, etc.) — done, prose untouched
+
+## M1 — Collection creator
+
+- [X] R001 - Switch ingest/query to Qdrant Cloud Inference (free model); drop llama.cpp; store chunk text in payload
+- [ ] R002 - Ingest the three corpora into Qdrant Cloud collections
+- [ ] R003 - Enforce the dimension/collection guard; document collection config
+
+## M2 — Generation core
+
+- [ ] B001 - Retrieval layer: multi-collection Qdrant query
+- [ ] B002 - Recipe engine + prompt assembly (persona, taboos, context)
+- [ ] B003 - Pluggable OpenAI-compatible LLM client
+- [ ] B004 - Taboo output filter (blocklist + validation)
+- [ ] B005 - Bilingual EN+RU generation in one post
+
+## M3 — Telegram poster
+
+- [ ] B006 - Telegram Bot API client (channel posting)
+
+## M4 — Vercel server
+
+- [ ] B007 - `cmd/api` server: `/api/post` + `/api/webhook` (HMAC)
+- [ ] B008 - `vercel.json` + environment/secrets wiring
+
+## M5 — Triggers
+
+- [ ] B009 - GitHub webhook release-event handling
+- [ ] B010 - Vercel cron daily post + Qdrant keep-alive
+
+## M6 — End-to-end validation
+
+- [ ] T003 - End-to-end validation + observability
+
+## M7 — Later
+
+- [ ] B011 - User dialogue + command/template syntax
+- [ ] B012 - Prompt-injection & RAG-poisoning defenses
+- [ ] B013 - Frontend
