@@ -39,7 +39,7 @@ identifier.
 ## M1 — Collection creator
 
 - [X] R001 - Switch ingest/query to Qdrant Cloud Inference (free model); drop llama.cpp; store chunk text in payload
-- [ ] R002 - Ingest the three corpora into Qdrant Cloud collections
+- [X] R002 - Ingest the three corpora into Qdrant Cloud collections — `tech` collection, 137 chunks from `01-it-articles`; other two corpora not on disk
 - [ ] R003 - Enforce the dimension/collection guard; document collection config
 
 ## M2 — Generation core

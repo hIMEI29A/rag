@@ -337,3 +337,39 @@ Accepted `R001` by TeamLead (independently verified).
 - **Follow-ups (by design, later tasks)**: `R003` hardens/documents the dimension
   guard; binary quantization kept in collection creation (parity with the old
   store).
+
+## Appendix — R002 acceptance (2026-11-25)
+
+Accepted `R002` by TeamLead (independently verified). Executed by Coder; detail
+note: `.opencode/plan/2026-11-25-r002-tech-ingest.md`.
+
+- **Result**: the only corpus on disk (`01-it-articles`, 4 Markdown files) was
+  ingested into Qdrant collection **`tech`** — **137 chunks**
+  (37/12/21/67 per file), `intfloat/multilingual-e5-small` / 384, cosine +
+  binary quantization. Qdrant REST `points/count {exact:true}` = 137, and
+  `doc_type: doc` filtered count = 137; `payload_schema` carries keyword indexes
+  on `source` and `doc_type`.
+- **Two real defects fixed** (both on the ingest path exercised by this corpus):
+  - `chunk.go` — the chunker could emit chunks above `--chunk-tokens` (a large
+    unit following a flush overshot the budget; 658–682 estimated tokens for a
+    512 budget observed). The overlap tail is now dropped when it leaves no
+    room. Chunk counts 39→37 and 72→67.
+  - `qdrant_cloud.go` — filtered operations 400'd with `Index required but not
+    found for "source"` because no payload index existed: every `--replace`
+    delete and `search --doc-type` were rejected. `ensureCollection` now creates
+    idempotent keyword indexes for `source` and `doc_type`.
+- **Verified by TeamLead** (not on trust): `make check` green (gofmt, build, vet,
+  golangci-lint 0 issues, `go test -race -cover`, `internal/rag` 93.6%); a
+  re-run of the ingest exited 0 with no `--replace` 400s and left the count at
+  137 (idempotency); `search` returned on-topic hits with correct
+  `source`/`title`/`doc_type`/`chunk_index`; tree clean apart from the intended
+  files, `.env` untracked, no secret values in the diff or output.
+- **Corpus caveat (D6, still open)**: only 1 of the planned 3 corpora exists on
+  this machine. No collections were created for the cyberpunk-literature or
+  Eastern-philosophy corpora; they need their own ingest once the texts are
+  provided. Two of the four ingested files are PDF conversions with OCR
+  artifacts — retrieval works, text quality is lower.
+- **Model/dimension risk**: any future collection must use the same named model
+  and a matching vector size (`EMBED_DIM` 384), else ingest/search vectors won't
+  match. A pre-existing `library_test` collection may predate this contract;
+  `R003` owns the guard.

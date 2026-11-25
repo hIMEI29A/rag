@@ -116,6 +116,31 @@ func TestChunkDocumentOverlapAtLeastMax(t *testing.T) {
 	}
 }
 
+func TestChunkDocumentRespectsMaxTokensWithLargeOverlapUnit(t *testing.T) {
+	tok := NewHeuristicTokenizer(4.0)
+
+	// 4 runes per estimated token: 100, 250 and 500 tokens respectively.
+	b1 := strings.Repeat("a", 400)
+	b2 := strings.Repeat("b", 1000)
+	b3 := strings.Repeat("c", 2000)
+	text := strings.Join([]string{b1, b2, b3}, "\n\n")
+
+	// b1+b2 fill 350 tokens; adding b3 forces a flush, after which the b2
+	// overlap tail (250 tokens) cannot also hold b3 (500 tokens).
+	chunks := chunkDocument(text, chunkOptions{MaxTokens: 512, OverlapTokens: 64}, tok)
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks, got %d: %#v", len(chunks), chunks)
+	}
+	for i, c := range chunks {
+		if n := tok.estimate(c); n > 512 {
+			t.Errorf("chunk %d is over budget: %d tokens", i, n)
+		}
+	}
+	if !strings.Contains(chunks[1], b3) {
+		t.Errorf("second chunk lost the oversized unit")
+	}
+}
+
 func TestSplitBlocksMarkdownFences(t *testing.T) {
 	// Closed fence: the fence and its body stay in one block.
 	blocks := splitBlocks("intro\n\n```go\nx := 1\n```\n\nend", true)

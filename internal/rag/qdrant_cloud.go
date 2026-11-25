@@ -45,6 +45,11 @@ const (
 	qdrantHTTPTimeout = 2 * time.Minute
 )
 
+// filterPayloadIndexes lists the payload keys the CLI filters on: --doc-type
+// restricts search results and --replace deletes a file's old points by source.
+// Qdrant rejects filters on unindexed keys, so each needs a keyword index.
+var filterPayloadIndexes = []string{"source", "doc_type"}
+
 // CloudStore is a Qdrant vector store that delegates embedding to Qdrant Cloud
 // Inference. It implements vectorstores.VectorStore.
 type CloudStore struct {
@@ -267,8 +272,8 @@ func (s *CloudStore) DeleteDocumentsByFilter(ctx context.Context, filters map[st
 }
 
 // ensureCollection creates the collection once, with the model's dimension and
-// cosine distance. A creation failure is not cached, so a transient error can
-// be retried on the next call.
+// cosine distance, and makes sure the payload keys used by filters are indexed.
+// A failure is not cached, so a transient error can be retried on the next call.
 func (s *CloudStore) ensureCollection(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -287,6 +292,10 @@ func (s *CloudStore) ensureCollection(ctx context.Context) error {
 		}
 	case status >= 300:
 		return fmt.Errorf("check collection: %w", qdrantStatusError(body))
+	}
+
+	if err := s.ensurePayloadIndexes(ctx); err != nil {
+		return err
 	}
 
 	s.ensured = true
@@ -314,6 +323,25 @@ func (s *CloudStore) createCollection(ctx context.Context) error {
 	}
 	if status >= 300 {
 		return fmt.Errorf("create collection: %w", qdrantStatusError(body))
+	}
+	return nil
+}
+
+// ensurePayloadIndexes creates a keyword index for every payload key the CLI
+// filters on. The call is idempotent: Qdrant returns success when the index
+// already exists. Without the indexes Qdrant rejects filtered deletes and
+// searches with a 400, so a failure is reported rather than ignored.
+func (s *CloudStore) ensurePayloadIndexes(ctx context.Context) error {
+	for _, field := range filterPayloadIndexes {
+		req := map[string]any{"field_name": field, "field_schema": "keyword"}
+		path := fmt.Sprintf("/collections/%s/index?wait=true", s.collection)
+		status, body, err := s.request(ctx, http.MethodPut, path, req)
+		if err != nil {
+			return err
+		}
+		if status >= 300 {
+			return fmt.Errorf("create payload index %q: %w", field, qdrantStatusError(body))
+		}
 	}
 	return nil
 }

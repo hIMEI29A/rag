@@ -250,6 +250,60 @@ func TestCloudStoreReusesExistingCollection(t *testing.T) {
 	}
 }
 
+func TestCloudStoreCreatesFilterPayloadIndexes(t *testing.T) {
+	f, u := newFakeQdrant(t)
+	store := newTestCloudStore(t, f, u)
+
+	if _, err := store.AddDocuments(context.Background(), []schema.Document{
+		schema.NewDocument("text", map[string]any{"id": "a"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(map[string]bool, len(filterPayloadIndexes))
+	for _, r := range f.requests() {
+		if r.Method != http.MethodPut || !strings.HasSuffix(r.Path, "/collections/lib/index") {
+			continue
+		}
+		if r.Query != "wait=true" {
+			t.Errorf("index query = %q, want wait=true", r.Query)
+		}
+		if r.Body["field_schema"] != "keyword" {
+			t.Errorf("field_schema = %v, want keyword", r.Body["field_schema"])
+		}
+		field, _ := r.Body["field_name"].(string)
+		got[field] = true
+	}
+	for _, want := range filterPayloadIndexes {
+		if !got[want] {
+			t.Errorf("no payload index for %q; requests = %+v", want, f.requests())
+		}
+	}
+}
+
+func TestCloudStorePayloadIndexError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/index") {
+			writeJSONResponse(w, http.StatusBadRequest, map[string]any{
+				"status": map[string]any{"error": "index quota exceeded"},
+				"result": nil,
+			})
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{"result": true, "status": "ok"})
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	store := newTestCloudStore(t, &fakeQdrant{}, u)
+
+	_, err := store.AddDocuments(context.Background(), []schema.Document{
+		schema.NewDocument("text", map[string]any{"id": "a"}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "index quota exceeded") {
+		t.Fatalf("err = %v, want the index error", err)
+	}
+}
+
 func TestCloudStoreSkipsEmptyContent(t *testing.T) {
 	f, u := newFakeQdrant(t)
 	store := newTestCloudStore(t, f, u)

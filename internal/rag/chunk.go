@@ -71,6 +71,12 @@ func chunkDocument(text string, opts chunkOptions, tok *heuristicTokenizer) []st
 		ut := tok.estimate(u)
 		if curTokens > 0 && curTokens+ut > opts.MaxTokens {
 			flush()
+			// The overlap tail can leave no room for u when a single trailing
+			// unit is large; drop it instead of emitting an over-budget chunk.
+			if curTokens > 0 && curTokens+ut > opts.MaxTokens {
+				cur = nil
+				curTokens = 0
+			}
 		}
 		cur = append(cur, u)
 		curTokens += ut
