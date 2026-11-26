@@ -482,3 +482,45 @@ Accepted `B003` by TeamLead (independently verified). Executed by Coder.
   code.
 - **Open/deferred**: the taboo **output** filter is `B004`; bilingual EN+RU
   generation in one post is `B005`; wiring the client into `cmd/api` is `B007`.
+
+## Appendix — B004 acceptance (2026-11-27)
+
+Accepted `B004` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/filter`** (constitution §IV names filtering as a shared
+  `internal/` package): the second, independent layer of the content-safety
+  (taboo) policy (§XVI) — the output filter that checks a generated segment
+  before publishing. New files: `doc.go`, `filter.go`, `filter_test.go`.
+- **API** (`filter.go`): `New(opts ...Option) (*Filter, error)` with functional
+  options `WithBlocklist(terms ...string)`, `WithMinLength(n int)`,
+  `WithMaxLength(n int)`. Construction validates the configuration and fails fast
+  with a descriptive error — never a panic — on a missing, blank, or wordless
+  blocklist, a negative minimum, or a positive maximum below the minimum; a
+  `max <= 0` disables the upper bound.
+- **Check** (`Check(text string) error`) returns `nil` for an acceptable segment,
+  or a descriptive error wrapping a distinct sentinel — `ErrEmpty`, `ErrTooShort`,
+  `ErrTooLong`, `ErrBlockedTerm` — so callers classify with `errors.Is`. The checks
+  run in a fixed order: empty, minimum, maximum, then blocklist.
+- **Matching semantics** (documented): case-insensitive and whole-word. Text and
+  terms are tokenised into maximal runs of Unicode letters/digits, so a term never
+  matches inside an unrelated longer word (`sex` != `sextant`), while standalone
+  occurrences — including next to punctuation, `sex.` or `non-sex` — do match. No
+  regex, no new dependency; tokenisation also covers Cyrillic.
+- **§XVI-safe errors**: the error names the reason (the length rule or the matched
+  term) but never the full offending text; a test pins that the whole offending
+  text is absent from the error string. A nil `*Filter` and the zero value **fail
+  closed** (return an error) rather than accepting content.
+- **TDD honoured** (§II): RED first (package absent → build failure), then GREEN;
+  pure unit tests, no network. `internal/filter` at **100.0%** statement coverage.
+- **Verified by TeamLead** (not on trust): fresh, uncached `make check` green —
+  gofmt clean, build/vet ok, golangci-lint **0 issues**, race tests pass; only the
+  three intended new files; `go.mod`/`go.sum` unchanged; no secrets.
+- **Committed** `876a0a6`.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — an explicit TeamLead/user
+  decision, consistent with the B002/B003 deviation, because the repository has no
+  remote and `dev` is a stale legacy tree lacking the T002 restructure and M1/M2
+  code.
+- **Open/deferred**: wiring the filter into `cmd/api` is `B007`; bilingual EN+RU
+  generation in one post is `B005`; the recipe's free-form `OutputContract.Length`
+  is intentionally not parsed by the filter — callers pass explicit numeric bounds.
