@@ -52,7 +52,7 @@ identifier.
 
 ## M3 — Telegram poster
 
-- [ ] B006 - Telegram Bot API client (channel posting)
+- [X] B006 - Telegram Bot API client (channel posting) — accepted 2026-11-27; new internal/telegram package (Bot API client + channel posting), TDD honoured (RED→GREEN); 91.3% coverage; §XV token never logged or leaked in errors; no new deps; make check green (0 lint issues)
 
 ## M4 — Vercel server
 

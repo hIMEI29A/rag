@@ -573,3 +573,41 @@ Accepted `B005` by TeamLead (independently verified). Executed by Coder.
   translation prompt (a model could in principle emit `[/translate]`) are deferred
   to `B012` prompt-injection defences; the recipe's free-form
   `OutputContract.Length` is still not parsed by the filter.
+
+## Appendix — B006 acceptance (2026-11-27)
+
+Accepted `B006` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/telegram`** (constitution §IV names the Telegram edge as
+  a shared `internal/` package; plan milestone **M3 — Telegram poster**): a
+  minimal Bot API client for channel posting. New files: `doc.go`, `telegram.go`,
+  `telegram_test.go`.
+- **API** (`telegram.go`): `New(opts ...Option) (*Client, error)` with functional
+  options `WithToken`, `WithChatID`, `WithBaseURL`, `WithHTTPClient`, `WithTimeout`,
+  `WithLogger`. Construction **fails closed** on a missing or blank token or chat
+  id, so a misconfiguration fails before the first request.
+  `SendMessage(ctx context.Context, text string) (int, error)` POSTs the
+  `sendMessage` method with a JSON `{chat_id, text}` body and returns
+  `result.message_id` from the response.
+- **Key design choices**: fail-closed constructor; an **injected HTTP client**
+  (`WithHTTPClient`) so tests run against `httptest` with no live network (§II);
+  and a **token-sanitising error unwrap** — a `net/http` transport error is
+  unwrapped past the `*url.Error` so the token (which lives only in the request
+  URL path) never appears in an error and is never logged.
+- **Secret safety (§XV)**: the bot token is carried only in the request URL path;
+  it is never logged and never leaked in an error.
+- **TDD honoured (§II)**: RED first (package absent → build failure), then GREEN;
+  `internal/telegram` at **91.3%** statement coverage.
+- **Verified by TeamLead** (not on trust): fresh `make check` green — gofmt clean,
+  build/vet ok, golangci-lint **0 issues**, `go test -race ./...` passes; only the
+  three intended new files; `go.mod`/`go.sum` unchanged (**no new dependency** —
+  standard library only); no secrets.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — an explicit, **pre-approved**
+  TeamLead/user decision, consistent with the B002–B005 deviation, because the
+  repository has no remote and `dev` is a stale legacy tree lacking the T002
+  restructure and the M1/M2 code that `B006`'s repository state depends on.
+- **Open/deferred**: wiring the client into `cmd/api` is `B007`;
+  `vercel.json` + environment/secrets wiring is `B008`; the triggers are `B009`
+  (GitHub release-event webhook) and `B010` (Vercel cron daily post + Qdrant
+  keep-alive).
