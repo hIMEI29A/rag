@@ -62,3 +62,24 @@ would have been deleted before the failure surfaced.
   consistent with "first ingest creates the collection".
 - The guard is read-then-write, not atomic: a collection resized/recreated
   between the check and the write is still rejected by Qdrant itself.
+
+## Acceptance (2026-11-25)
+
+Accepted by TeamLead after independent verification: the guard is enforced
+(`EnsureCollection` / `ensureSearchable`), `ingestPaths` validates the collection
+**before** the first `--replace` delete, the tests cover the mismatch / missing /
+named-vector paths, and `make check` is green (`internal/rag` 93.8%). Committed
+as `85d31b7` on `feature/library-ingest`.
+
+### TDD deviation (constitution §II)
+
+R003 was delivered **test-after**: the implementation was written before (or
+alongside) the tests, and **no RED evidence** (a test failing for the expected
+reason *before* implementation) was produced. Principle II is non-negotiable, so
+this is a **recorded, accepted one-off exception** — not a silent pass.
+
+Reason: the process that should have forced the RED step was missing — the
+`qi-build` procedure had no RED step and the Coder's config did not reference
+the constitution. Both were fixed on 2026-11-25 (`qi-build`,
+`qi-iteration-protocol`, `agents/coder.md`); future tasks MUST show RED evidence
+and MUST NOT touch docs/plans/`README.md` (Keeper owns those).

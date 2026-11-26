@@ -40,7 +40,7 @@ identifier.
 
 - [X] R001 - Switch ingest/query to Qdrant Cloud Inference (free model); drop llama.cpp; store chunk text in payload
 - [X] R002 - Ingest the three corpora into Qdrant Cloud collections — `tech` collection, 137 chunks from `01-it-articles`; other two corpora not on disk
-- [ ] R003 - Enforce the dimension/collection guard; document collection config
+- [X] R003 - Enforce the dimension/collection guard; document collection config — accepted 2026-11-25; **TDD deviation** (built test-after, Principle II not followed — see `.opencode/plan/2026-11-25-r003-collection-guard.md`); committed `85d31b7`
 
 ## M2 — Generation core
 
