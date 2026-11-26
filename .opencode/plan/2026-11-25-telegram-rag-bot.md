@@ -373,3 +373,33 @@ note: `.opencode/plan/2026-11-25-r002-tech-ingest.md`.
   and a matching vector size (`EMBED_DIM` 384), else ingest/search vectors won't
   match. A pre-existing `library_test` collection may predate this contract;
   `R003` owns the guard.
+
+## Appendix — B001 acceptance (2026-11-27)
+
+Accepted `B001` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/retrieval`** (constitution §IV names retrieval as a
+  shared `internal/` package): a collection-agnostic query engine that runs the
+  same similarity query against each configured Qdrant collection and returns
+  top-K chunks per collection (`Result{Collection, Documents}`), order preserved.
+- **Seam**: a minimal `Searcher` interface satisfied by `rag.CloudStore` /
+  `vectorstores.VectorStore`, injected via `Factory func(collection string)
+  (Searcher, error)`. The layer holds no endpoint/model/credential, so it is
+  fully unit-testable with stubs and needs no live network (constitution §II).
+- **API**: `New` functional options (`WithLimit` default 5, `WithLogger` default
+  `slog.Default`), validating a nil factory and a non-positive limit. `Retrieve`
+  trims the query; errors on an empty query / empty collection list / empty name;
+  aborts on the first open or query failure with an error naming the collection
+  (no partial context); honours context cancellation.
+- **TDD honoured** (unlike `R003`): RED captured first, then GREEN. Tests use an
+  in-memory `Searcher` stub; a compile-time assertion
+  `var _ retrieval.Searcher = (*rag.CloudStore)(nil)` guards the real-store
+  wiring.
+- **Verified by TeamLead** (not on trust): `make check` green — gofmt clean,
+  `go build ./...`, `go vet ./...`, golangci-lint 0 issues,
+  `go test -race -cover` (`internal/retrieval` 97.6%, `internal/rag` 93.8%).
+  Tree clean; only the three intended files in the commit; no secrets.
+- **Committed** `fb13183`.
+- **Open/deferred**: wiring the concrete `Factory` over `rag.CloudStore` in
+  `cmd/api` is deferred to `B007`; documentation of the retrieval package in
+  README/AGENTS follows later.

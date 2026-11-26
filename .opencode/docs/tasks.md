@@ -44,7 +44,7 @@ identifier.
 
 ## M2 — Generation core
 
-- [ ] B001 - Retrieval layer: multi-collection Qdrant query
+- [X] B001 - Retrieval layer: multi-collection Qdrant query — accepted 2026-11-27; new `internal/retrieval` package, TDD honoured; committed `fb13183`
 - [ ] B002 - Recipe engine + prompt assembly (persona, taboos, context)
 - [ ] B003 - Pluggable OpenAI-compatible LLM client
 - [ ] B004 - Taboo output filter (blocklist + validation)
