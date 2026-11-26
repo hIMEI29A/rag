@@ -444,3 +444,41 @@ Accepted `B002` by TeamLead (independently verified). Executed by Coder.
 - **Open/deferred**: wiring the concrete assembler / retrieval `Factory` into
   `cmd/api` is `B007`; the taboo **output** filter is `B004`; bilingual EN+RU
   generation in one post is `B005`.
+
+## Appendix — B003 acceptance (2026-11-27)
+
+Accepted `B003` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/llm`** (constitution §IV names the LLM edge as a shared
+  `internal/` package): a provider-agnostic, OpenAI-compatible chat-completions
+  client (plan decision **D3**, inference provider deferred). New files: `doc.go`,
+  `llm.go`, `llm_test.go`.
+- **API** (`llm.go`): `New(opts ...Option)` with functional options `WithBaseURL`,
+  `WithModel`, `WithAPIKey`, `WithPath` (default `/chat/completions`),
+  `WithHTTPClient`, `WithTimeout` (default 60s), `WithLogger`. Configuration is
+  validated at construction (missing/malformed base URL, model or key), so a
+  misconfiguration fails before the first request; no provider or model is
+  compiled in. `Generate(ctx context.Context, p prompt.Prompt) (string, error)`
+  builds the OpenAI request `{model, messages}`, omits the system message when
+  empty, errors on an empty user prompt **without sending a request**, and returns
+  the trimmed completion. Non-2xx responses error with the status code and a
+  bounded (2 KiB) copy of the body; malformed JSON, no choices, and empty content
+  are explicit errors. **Standard library only** (`net/http`, `encoding/json`) —
+  `go.mod`/`go.sum` unchanged.
+- **Secrets (§XV)**: the key is sent only in the `Authorization` header, never
+  logged, never included in an error (`TestGenerateNon2xxError` pins this).
+- **TDD honoured (§II)**: the HTTP client is injected, so tests run against
+  `httptest` with no live network; RED captured first (package absent → build
+  failure), then GREEN.
+- **Verified by TeamLead** (not on trust): `make check` green — gofmt clean,
+  build/vet ok, golangci-lint **0 issues**, `go test -race -cover` passes,
+  `internal/llm` **82.7%** coverage; tree contained only the three intended new
+  files; no secrets.
+- **Committed** `e837057`.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — an explicit TeamLead/user
+  decision, consistent with the B002 deviation, because the repository has no
+  remote and `dev` is a stale legacy tree lacking the T002 restructure and M1/M2
+  code.
+- **Open/deferred**: the taboo **output** filter is `B004`; bilingual EN+RU
+  generation in one post is `B005`; wiring the client into `cmd/api` is `B007`.

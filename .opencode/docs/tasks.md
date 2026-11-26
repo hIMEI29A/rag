@@ -46,7 +46,7 @@ identifier.
 
 - [X] B001 - Retrieval layer: multi-collection Qdrant query — accepted 2026-11-27; new `internal/retrieval` package, TDD honoured; committed `fb13183`
 - [X] B002 - Recipe engine + prompt assembly (persona, taboos, context) — accepted 2026-11-27; new `internal/prompt` package (recipe loader + prompt assembler), TDD honoured; §XVI/§XVII enforced
-- [ ] B003 - Pluggable OpenAI-compatible LLM client
+- [X] B003 - Pluggable OpenAI-compatible LLM client — accepted 2026-11-27; new `internal/llm` package (provider-agnostic OpenAI-compatible chat client), TDD honoured; committed `e837057`
 - [ ] B004 - Taboo output filter (blocklist + validation)
 - [ ] B005 - Bilingual EN+RU generation in one post
 
