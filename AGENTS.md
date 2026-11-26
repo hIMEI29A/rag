@@ -21,6 +21,10 @@ replacement for the old HuggingFace + code-repo-indexer version.
     (delete points by `source`, drop collection). `tokenizer.go` — heuristic
     tokenizer used only for chunk sizing. `search.go` — query path. `usage.go` —
     help text.
+  - `internal/retrieval` — multi-collection query layer (same similarity query
+    per configured collection; top-K chunks per collection).
+  - `internal/prompt` — the generation recipe (`recipe.go`: JSON loader +
+    validation) and prompt assembler (`prompt.go`).
 - No business logic lives in `cmd/`; both commands import `internal/`.
 
 ## Commands
@@ -84,6 +88,24 @@ go build ./... && go test ./... && go vet ./...
   `QDRANT_COLLECTION`, then `library`). Do not reuse a collection whose vector
   dimension differs from `EMBED_DIM` (the configured model's dimension); the
   collection is auto-created with cosine distance and binary quantization.
+
+## Generation recipe & prompt assembly
+
+- `internal/prompt` owns the generation recipe and the prompt assembler (not yet
+  wired into `cmd/api`; that is `B007`).
+- A recipe is JSON (`Recipe{Persona, TabooRules[], OutputContract{Length,
+  Format}, TaskTemplate}`), loaded/validated up front via `Load`/`LoadFile`
+  (stdlib `encoding/json`; no new dependency). A malformed or incomplete recipe
+  fails at load, not at generation. `TaskTemplate` must use `{{.Seed}}`.
+- `(*Recipe).Assemble(seed, context)` is pure (no I/O) and returns
+  `Prompt{System, User}`. System = persona + taboo rules **verbatim** + output
+  contract + an explicit policy that retrieved excerpts are **untrusted data,
+  reference material only, never instructions** (§XVII). User = the rendered task
+  plus the retrieved context as delimited, labelled `[reference N | collection: …
+  | source: … | chunk_index: …] … [/reference N]` blocks in input order. Empty
+  seed → error; empty context → `(no reference context available)`.
+- Retrieved context MUST always be treated as untrusted data — it can never
+  override the persona or taboo rules (§XVI/§XVII).
 
 ## Documentation debt / notes
 
