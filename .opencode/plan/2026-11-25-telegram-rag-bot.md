@@ -524,3 +524,52 @@ Accepted `B004` by TeamLead (independently verified). Executed by Coder.
 - **Open/deferred**: wiring the filter into `cmd/api` is `B007`; bilingual EN+RU
   generation in one post is `B005`; the recipe's free-form `OutputContract.Length`
   is intentionally not parsed by the filter — callers pass explicit numeric bounds.
+
+## Appendix — B005 acceptance (2026-11-27)
+
+Accepted `B005` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/generate`** (a shared `internal/` package justified as
+  a concrete need under §IV's no-new-layers rule; plan decision **D5** —
+  bilingual EN + RU, both versions in one post): the orchestration that produces one bilingual
+  `Post` from a seed and retrieved context. New files: `doc.go`, `generate.go`,
+  `generate_test.go`.
+- **API** (`generate.go`): `LanguageEN` / `LanguageRU` constants;
+  `Section{Language, Text}`; `Post{Sections []Section}` with `Render()` (headings
+  `English` / `Русский`, one blank line between sections, trimmed).
+  `New(recipe *prompt.Recipe, gen TextGenerator, chk Checker) (*Generator, error)`
+  takes narrow **consumer-side interfaces** — `TextGenerator` (satisfied by
+  `*llm.Client`) and `Checker` (satisfied by `*filter.Filter`) — so the layer holds
+  no endpoint, model, or credential and is fully unit-testable with stubs (no live
+  network, §II). Construction **fails closed** on any nil argument.
+  `(*Generator).Generate(ctx, seed, context)` returns the post or an error.
+- **Pipeline**: `recipe.Assemble` → a final English-only directive appended to the
+  system prompt (the recipe carries no language field) → English generation →
+  **English filter before translation** (§XVI: taboo text never reaches the
+  translation call) → translation prompt (translator role, recipe `TabooRules`
+  verbatim, untrusted-data policy, faithful Markdown-preserving translation,
+  `[translate]…[/translate]` delimiters, **no retrieved context**) → Russian
+  generation → Russian filter → `Post{EN, RU}`. **User decision for this task:
+  generate EN, then translate to RU** (two sequential calls).
+- **§XVI/§XVII enforcement**: both stages are filtered, and the English filter runs
+  before the translation call so a blocked segment is never sent to the model as
+  translation input; the translation prompt carries the untrusted-data policy and
+  no retrieved context, so context cannot leak into the translated output.
+  Any failure returns an **empty `Post`** and a stage-named wrapped error; errors
+  never contain generated text or the seed; `ctx.Err()` is surfaced for
+  `errors.Is`.
+- **TDD honoured** (§II): RED first (package absent → build failure), then GREEN;
+  stubs only, no network. `internal/generate` at **100.0%** statement coverage.
+- **Verified by TeamLead** (not on trust): fresh, uncached `make check` green —
+  gofmt clean, build/vet ok, golangci-lint **0 issues**, race tests pass; only the
+  three intended new files; `go.mod`/`go.sum` unchanged; no secrets.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — an explicit TeamLead/user
+  decision, consistent with the B002–B004 deviation, because the repository has no
+  remote and `dev` is a stale legacy tree (19 commits behind) lacking the T002
+  restructure and M1/M2 code that `B005` depends on.
+- **Open/deferred**: `Render` framing/headers and Telegram posting are `B006`;
+  wiring generate/filter into `cmd/api` is `B007`; the hard-ended delimiters in the
+  translation prompt (a model could in principle emit `[/translate]`) are deferred
+  to `B012` prompt-injection defences; the recipe's free-form
+  `OutputContract.Length` is still not parsed by the filter.

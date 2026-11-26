@@ -48,7 +48,7 @@ identifier.
 - [X] B002 - Recipe engine + prompt assembly (persona, taboos, context) — accepted 2026-11-27; new `internal/prompt` package (recipe loader + prompt assembler), TDD honoured; §XVI/§XVII enforced
 - [X] B003 - Pluggable OpenAI-compatible LLM client — accepted 2026-11-27; new `internal/llm` package (provider-agnostic OpenAI-compatible chat client), TDD honoured; committed `e837057`
 - [X] B004 - Taboo output filter (blocklist + validation) — accepted 2026-11-27; new internal/filter package (taboo output filter: blocklist + length/shape validation), TDD honoured; committed 876a0a6
-- [ ] B005 - Bilingual EN+RU generation in one post
+- [X] B005 - Bilingual EN+RU generation in one post — accepted 2026-11-27; new `internal/generate` package (EN generation → EN filter → RU translation → RU filter, two sequential calls), TDD honoured; 100.0% coverage; §XVI/§XVII enforced
 
 ## M3 — Telegram poster
 
