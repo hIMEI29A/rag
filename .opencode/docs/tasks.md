@@ -66,7 +66,8 @@ identifier.
 
 ## M6 — End-to-end validation
 
-- [ ] T003 - End-to-end validation + observability
+- [ ] B014 - Log the cron 503 misconfiguration paths (no pinger / no seeds)
+- [ ] T003 - End-to-end validation + observability: verify Fluid Compute is enabled and the deployed function duration is 300s (Hobby default = maximum) via `vercel inspect <deployment> --json`; measure `/api/cron` wall time (keep-alive + retrieval + 2 LLM calls + Telegram, including a cold/suspended Qdrant case); confirm the B014 503 logs and standardise the keep-alive failure log event; no dedicated metrics provider — log-based alerting only.
 
 ## M7 — Later
 

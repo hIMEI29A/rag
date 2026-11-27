@@ -816,3 +816,11 @@ Keeper run was cancelled — same fallback as T004).
   validation is T003); a redelivered cron invocation would post again (no
   idempotency); the `/api/cron` 503 paths are not logged. Next: `T003`
   (end-to-end validation + observability).
+
+## Follow-up — B010 gaps (2026-11-27)
+
+Reviewed B010's open risks with the user; the decisions below are recorded here only (no code changes in this note).
+
+- **Cron 503 logging: yes.** The two `/api/cron` 503 paths in `internal/server/server.go` (no pinger configured / no seeds configured) currently return silently. A `slog` warning/error carrying a `missing=pinger|seeds` attribute (no secrets) makes a misconfigured cron diagnosable in logs. Registered as `B014` (TDD per §II).
+- **Metrics for keep-alive failures: no dedicated provider.** Budget-zero rules out a paid metrics backend; Vercel Hobby offers logs/traces, not custom counters. The keep-alive failure is already logged; standardise the log event and rely on log-based alerting, verified in `T003`.
+- **Hobby duration: 300 s.** With Fluid Compute the Hobby default and maximum is 300 s (Go runtime; `.opencode/docs/vercel4.md` / `vercel5.md`). Cron invocations are function invocations, so 300 s applies. `T003` must verify the deployed `timeout` via `vercel inspect <deployment> --json` and measure the pipeline wall time; set `maxDuration` only if a legacy lower value is observed.
