@@ -74,3 +74,7 @@ identifier.
 - [ ] B011 - User dialogue + command/template syntax
 - [ ] B012 - Prompt-injection & RAG-poisoning defenses
 - [ ] B013 - Frontend
+
+## Refactors
+
+- [ ] T005 - Move the rag CLI entry point (Main, dispatch, env wiring) out of internal/rag into cmd/rag
