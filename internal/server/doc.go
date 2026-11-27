@@ -1,7 +1,13 @@
 // Package server is the HTTP layer of the publishing bot: it exposes
-// /api/post (generate and publish a bilingual post) and /api/webhook (inbound
-// updates), both gated by HMAC verification of a shared secret before any work
-// is done.
+// /api/post (generate and publish a bilingual post), /api/webhook (inbound
+// updates) and /api/cron (the Vercel daily trigger). /api/post and /api/webhook
+// are gated by HMAC verification of a shared secret before any work is done;
+// /api/cron is gated by the Bearer secret Vercel sends.
+//
+// The cron trigger keeps the Qdrant free-tier cluster alive with a cheap read
+// and publishes one post whose seed rotates by UTC day-of-year (constitution
+// XIV). The keep-alive is best-effort: a failed read is logged and the post
+// still runs.
 //
 // The package owns neither retrieval, nor generation, nor publishing, nor
 // content filtering: each is injected as a narrow consumer-side interface

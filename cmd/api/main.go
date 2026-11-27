@@ -1,20 +1,22 @@
 // Command api is the Vercel Go server for the Telegram publishing bot. It
 // exposes /api/post (generate + publish a bilingual post, from either a generic
-// seed or a GitHub release event) and /api/webhook (inbound updates), both
-// gated by an HMAC signature over the request body.
+// seed or a GitHub release event), /api/webhook (inbound updates), both gated by
+// an HMAC signature over the request body, and /api/cron (the Vercel daily
+// trigger), gated by the CRON_SECRET Bearer token. The cron trigger keeps the
+// Qdrant cluster alive with a cheap read and posts one rotating-seed post a day.
 //
 // This binary is a thin wiring layer: it reads configuration from the
 // environment, constructs the shared internal/ collaborators (retrieval, prompt
 // recipe, generation, content filter and Telegram), and starts the HTTP server
 // built by internal/server. No business logic lives here.
 //
-// Secrets (WEBHOOK_SECRET, QDRANT_API_KEY, LLM_API_KEY, TELEGRAM_BOT_TOKEN) are
-// read from the environment only. A missing required variable is reported by
-// name, never by value, and is never logged. Full vercel.json and deployment
-// environment wiring is a later task (B008).
+// Secrets (WEBHOOK_SECRET, CRON_SECRET, QDRANT_API_KEY, LLM_API_KEY,
+// TELEGRAM_BOT_TOKEN) are read from the environment only. A missing required
+// variable is reported by name, never by value, and is never logged.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -74,6 +76,8 @@ var optionalEnvVars = []string{
 	"QDRANT_API_KEY",
 	"LLM_PATH",
 	"TELEGRAM_BASE_URL",
+	"CRON_SECRET",
+	"CRON_SEEDS",
 }
 
 // The concrete collaborators satisfy the narrow consumer-side interfaces, so a
@@ -83,6 +87,7 @@ var (
 	_ server.Generator   = (*generate.Generator)(nil)
 	_ server.Publisher   = (*telegram.Client)(nil)
 	_ server.Checker     = (*filter.Filter)(nil)
+	_ server.Pinger      = (*rag.Pinger)(nil)
 	_ retrieval.Searcher = (*rag.CloudStore)(nil)
 )
 
@@ -124,6 +129,13 @@ type config struct {
 	// telegramBaseURL optionally overrides the Bot API origin
 	// (TELEGRAM_BASE_URL), for tests.
 	telegramBaseURL string
+	// cronSecret is the Bearer secret Vercel sends on the daily cron trigger
+	// (CRON_SECRET). It may be empty, in which case the cron endpoint rejects
+	// every request.
+	cronSecret string
+	// cronSeeds are the seeds the daily cron rotates through (CRON_SEEDS,
+	// comma-separated).
+	cronSeeds []string
 }
 
 func main() {
@@ -181,6 +193,8 @@ func loadConfig() (*config, error) {
 		telegramToken:   os.Getenv("TELEGRAM_BOT_TOKEN"),
 		telegramChatID:  os.Getenv("TELEGRAM_CHAT_ID"),
 		telegramBaseURL: os.Getenv("TELEGRAM_BASE_URL"),
+		cronSecret:      os.Getenv("CRON_SECRET"),
+		cronSeeds:       splitCSV(os.Getenv("CRON_SEEDS")),
 	}
 
 	if missing := missingEnv(cfg); len(missing) > 0 {
@@ -271,9 +285,20 @@ func buildHandler(cfg *config, logger *slog.Logger) (http.Handler, error) {
 		return nil, fmt.Errorf("build telegram client: %w", err)
 	}
 
+	if cfg.qdrantURL == nil {
+		return nil, errors.New("build pinger: qdrant URL is required")
+	}
+	pinger, err := rag.NewPinger(*cfg.qdrantURL, cfg.qdrantKey)
+	if err != nil {
+		return nil, fmt.Errorf("build pinger: %w", err)
+	}
+
 	return server.New(cfg.secret, gen, retriever, publisher, checker,
 		server.WithCollections(cfg.collections...),
 		server.WithLogger(logger),
+		server.WithCronSecret(cfg.cronSecret),
+		server.WithCronSeeds(cfg.cronSeeds...),
+		server.WithPinger(pinger),
 	)
 }
 

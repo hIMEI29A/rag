@@ -85,6 +85,12 @@ func TestRequiredEnvVarsSanity(t *testing.T) {
 	}
 }
 
+// cronConfig is one Vercel cron job: the path it invokes and its schedule.
+type cronConfig struct {
+	Path     string `json:"path"`
+	Schedule string `json:"schedule"`
+}
+
 // vercelConfig is the subset of vercel.json the deployment contract pins. The
 // legacy builds and routes properties are kept only as raw JSON so the test can
 // assert their absence: the Go framework preset builds the auto-detected
@@ -93,13 +99,14 @@ type vercelConfig struct {
 	Framework string          `json:"framework"`
 	Builds    json.RawMessage `json:"builds"`
 	Routes    json.RawMessage `json:"routes"`
-	Crons     json.RawMessage `json:"crons"`
+	Crons     []cronConfig    `json:"crons"`
 }
 
 // TestVercelConfig pins the deployment contract to the documented Go framework
 // preset: a root go.mod plus the auto-detected cmd/api/main.go entrypoint, with
 // the preset set to "go". The legacy builds and routes properties (removed
-// Builders API) and cron config (out of scope — B010) must be absent.
+// Builders API) must be absent. Exactly one cron job is required: the daily
+// /api/cron trigger that keeps the Qdrant cluster alive and posts once a day.
 func TestVercelConfig(t *testing.T) {
 	path := filepath.Join(repoRoot, "vercel.json")
 	data, err := os.ReadFile(path)
@@ -122,8 +129,12 @@ func TestVercelConfig(t *testing.T) {
 	if len(cfg.Routes) > 0 {
 		t.Errorf("vercel.json defines routes %s; the Go server owns /api/post and /api/webhook", cfg.Routes)
 	}
-	if len(cfg.Crons) > 0 {
-		t.Errorf("vercel.json defines crons %s; cron config is out of scope (B010)", cfg.Crons)
+
+	if len(cfg.Crons) != 1 {
+		t.Fatalf("vercel.json defines %d crons, want exactly 1 (the daily keep-alive + post)", len(cfg.Crons))
+	}
+	if want := (cronConfig{Path: "/api/cron", Schedule: "0 9 * * *"}); cfg.Crons[0] != want {
+		t.Errorf("cron = %+v, want %+v", cfg.Crons[0], want)
 	}
 
 	// The preset auto-detects the entrypoint on disk; guard that assumption.

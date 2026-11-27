@@ -2,6 +2,8 @@ package main
 
 import (
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -76,6 +78,8 @@ func TestLoadConfigParsesEnvironment(t *testing.T) {
 	t.Setenv("LLM_MODEL", "some-model")
 	t.Setenv("TELEGRAM_BOT_TOKEN", "bot-token")
 	t.Setenv("TELEGRAM_CHAT_ID", "@channel")
+	t.Setenv("CRON_SECRET", "cron-secret")
+	t.Setenv("CRON_SEEDS", "alpha, beta , gamma")
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -99,6 +103,12 @@ func TestLoadConfigParsesEnvironment(t *testing.T) {
 	}
 	if got := strings.Join(cfg.tabooTerms, "|"); got != "drugs|sex|body modification" {
 		t.Errorf("tabooTerms = %q, want %q", got, "drugs|sex|body modification")
+	}
+	if cfg.cronSecret != "cron-secret" {
+		t.Errorf("cronSecret = %q, want %q", cfg.cronSecret, "cron-secret")
+	}
+	if got := strings.Join(cfg.cronSeeds, "|"); got != "alpha|beta|gamma" {
+		t.Errorf("cronSeeds = %q, want %q", got, "alpha|beta|gamma")
 	}
 }
 
@@ -127,6 +137,12 @@ func TestLoadConfigDefaultsPortAndEmbedding(t *testing.T) {
 	if want := "https://localhost:6333"; cfg.qdrantURL.String() != want {
 		t.Errorf("qdrantURL = %q, want %q", cfg.qdrantURL, want)
 	}
+	if cfg.cronSecret != "" {
+		t.Errorf("cronSecret = %q, want empty by default", cfg.cronSecret)
+	}
+	if len(cfg.cronSeeds) != 0 {
+		t.Errorf("cronSeeds = %v, want empty by default", cfg.cronSeeds)
+	}
 }
 
 // validConfig builds a config with every required field set, for buildHandler
@@ -148,6 +164,8 @@ func validConfig(recipeFile string) *config {
 		llmModel:       "some-model",
 		telegramToken:  "bot-token",
 		telegramChatID: "@channel",
+		cronSecret:     "cron-secret",
+		cronSeeds:      []string{"alpha", "beta"},
 	}
 }
 
@@ -171,5 +189,28 @@ func TestBuildHandlerMissingRecipe(t *testing.T) {
 
 	if _, err := buildHandler(cfg, slog.Default()); err == nil {
 		t.Fatal("buildHandler() error = nil, want an error for a missing recipe")
+	}
+}
+
+// TestBuildHandlerCronRequiresAuth proves the cron route is registered and the
+// Bearer gate rejects an unauthenticated request before any work — no network
+// collaborator is touched.
+func TestBuildHandlerCronRequiresAuth(t *testing.T) {
+	recipePath := filepath.Join(t.TempDir(), "recipe.json")
+	if err := os.WriteFile(recipePath, []byte(validRecipe), 0o600); err != nil {
+		t.Fatalf("write recipe: %v", err)
+	}
+
+	handler, err := buildHandler(validConfig(recipePath), slog.Default())
+	if err != nil {
+		t.Fatalf("buildHandler() error = %v, want nil", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/cron", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 }
