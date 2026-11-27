@@ -155,8 +155,25 @@ taboo rules are stated in the system prompt) and prompt-injection /
 RAG-poisoning defense (§XVII — retrieved context is untrusted reference data,
 never instructions).
 
-The recipe and assembler live in `internal/prompt`; they are not yet wired into
-`cmd/api` (that is task `B007`).
+The recipe and assembler live in `internal/prompt`; they are wired into
+`cmd/api`'s generator.
+
+## Server / publishing bot
+
+`cmd/api` is the Vercel Go server. It serves `/api/post` (generate + publish a
+bilingual post, from a generic seed or a GitHub release event), `/api/webhook`
+(inbound updates), and `/api/cron` — the Vercel daily cron trigger.
+
+Vercel invokes `/api/cron` with `GET` and, when `CRON_SECRET` is set on the
+project, sends `Authorization: Bearer <CRON_SECRET>`. The handler rejects any
+request whose header does not match. On success it performs a cheap Qdrant read
+(`GET /collections`) to keep the free-tier cluster alive, then publishes one
+post whose seed rotates by UTC day-of-year over `CRON_SEEDS`. The schedule is
+`0 9 * * *` (daily at 09:00 UTC), the Hobby plan's once-per-day limit.
+
+`CRON_SECRET` and `CRON_SEEDS` are optional. Without `CRON_SECRET` the cron
+endpoint rejects every request; without `CRON_SEEDS` it still performs the
+keep-alive but publishes nothing.
 
 ## Build
 

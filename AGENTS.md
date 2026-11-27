@@ -10,8 +10,8 @@ replacement for the old HuggingFace + code-repo-indexer version.
 - Multi-component repo (module `github.com/hIMEI29A/rag`, Go 1.27):
   - `cmd/rag` — the collection creator CLI (thin entry point; calls
     `rag.Main`).
-  - `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`); handlers
-    are placeholders until tasks `B007`+ land.
+  - `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`, `/api/cron`);
+    `/api/cron` is the daily cron trigger that keeps the Qdrant cluster alive.
   - `internal/rag` — the shared core: `main.go` — CLI dispatch + env wiring.
     `ingest.go` — walk/extract/chunk/upsert. `extract.go` — `.txt/.md/.epub/.fb2/.pdf`
     → text. `chunk.go` — structure-aware chunker.

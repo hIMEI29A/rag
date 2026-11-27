@@ -765,3 +765,54 @@ Accepted `B009` by TeamLead (independently verified). Executed by Coder.
   candidate follow-up). Dedup/idempotency of repeated GitHub deliveries is deferred
   (serverless; a redelivered `published` event would post again). Next: `B010`
   (Vercel cron daily post + Qdrant keep-alive).
+
+## Appendix — B010 acceptance (2026-11-27)
+
+Accepted `B010` by TeamLead (independently verified). Executed by Coder; the
+acceptance record was written by TeamLead because Keeper was unavailable (the
+Keeper run was cancelled — same fallback as T004).
+
+- **Scope**: `internal/server` (`server.go`, `server_test.go`, `doc.go`),
+  `internal/rag` (`ping.go`, `ping_test.go`, new), `cmd/api` (`main.go`,
+  `main_test.go`, `env_contract_test.go`), `vercel.json`, `.env.example`.
+  `README.md`/`AGENTS.md` document the new trigger. No new dependency.
+- **`GET /api/cron`** (new route): Vercel Cron invokes it once a day. It is
+  gated by `Authorization: Bearer $CRON_SECRET` (constant-time compare via
+  `subtle.ConstantTimeCompare`; an empty configured secret rejects every request,
+  so the endpoint fails closed). Non-GET → `405` with `Allow: GET`. The HMAC gate
+  is not used here: Vercel cannot sign a body, so the Bearer secret is the
+  authentication.
+- **Keep-alive (§XIV)**: a new `internal/rag.Pinger` performs a read-only
+  `GET /collections` with the `api-key` header and a 30 s timeout. The cron
+  handler runs it first; a failure is logged and **non-fatal**, so the daily post
+  still attempts (the post's own retrieval would surface an outage anyway).
+- **Daily post**: reuses the existing retrieve → generate → render → publish
+  pipeline. The seed is picked from `CRON_SEEDS` by `UTC YearDay() % len(seeds)`
+  — stateless and deterministic per day. A cron publish runs exactly once; a
+  pipeline failure returns `502` with no partial or duplicate post. Success
+  response: `{"status":"posted","message_id":N,"keep_alive":"ok|failed"}`.
+- **Configuration**: `CRON_SECRET` and `CRON_SEEDS` are **optional** env vars
+  (fail closed without the secret; keep-alive-only without seeds). No pinger →
+  `503`; no seeds → `503` after the keep-alive. `vercel.json` gains
+  `crons: [{"path": "/api/cron", "schedule": "0 9 * * *"}]` — once daily at
+  09:00 UTC, within the Hobby limit. `.env.example` documents both variables.
+- **TDD honoured (§II)**: RED captured first (build failure on undefined
+  `rag.Pinger`/`server.WithCronSecret`/`WithCronSeeds`/`WithClock`), then GREEN;
+  all edges stubbed, no network.
+- **Verified by TeamLead (not on trust)**: fresh `make check` green — gofmt
+  clean, build/vet ok, golangci-lint 0 issues; uncached `go test -race -count=1
+  ./...` all pass; `internal/server` 94.5% and `internal/rag` 93.5% coverage;
+  cron/Pinger/contract tests all pass; only the intended files changed;
+  `go.mod`/`go.sum` unchanged; no secret/debug leakage.
+- **Committed** `aa34541` (code). A separate docs commit records this acceptance.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — the standing, explicit,
+  pre-approved TeamLead/user temporary rule (repository has no remote; `dev` is a
+  stale legacy tree), consistent with the B002–B009 deviation. The Coder also
+  edited `README.md`/`AGENTS.md`, which the iteration protocol assigns to Keeper;
+  ownership was transferred to the TeamLead rather than reverted.
+- **Open/deferred / risks**: keep-alive failures are logged only (no metric);
+  Vercel Hobby function-duration limits are not configured here (end-to-end
+  validation is T003); a redelivered cron invocation would post again (no
+  idempotency); the `/api/cron` 503 paths are not logged. Next: `T003`
+  (end-to-end validation + observability).
