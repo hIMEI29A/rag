@@ -611,3 +611,59 @@ Accepted `B006` by TeamLead (independently verified). Executed by Coder.
   `vercel.json` + environment/secrets wiring is `B008`; the triggers are `B009`
   (GitHub release-event webhook) and `B010` (Vercel cron daily post + Qdrant
   keep-alive).
+
+## Appendix — B007 acceptance (2026-11-27)
+
+Accepted `B007` by TeamLead (independently verified). Executed by Coder.
+
+- **New package `internal/server`** (constitution §IV; the HTTP layer of the
+  publishing bot): `doc.go`, `server.go`, `server_test.go`. `cmd/api` stays a
+  thin wiring `main`.
+- **API**: `New(secret string, gen Generator, ret Retriever, pub Publisher,
+  opts ...Option) (http.Handler, error)` over narrow consumer-side interfaces
+  (`Generator`/`Retriever`/`Publisher`; satisfied by `*generate.Generator`,
+  `*retrieval.Retriever`, `*telegram.Client`), functional options
+  `WithCollections`, `WithLogger`. Construction fails fast on a nil dependency or
+  empty collection list.
+- **Security (§II Security Requirements, §XV)**: both `/api/post` and
+  `/api/webhook` are gated by a GitHub-style
+  `X-Hub-Signature-256: sha256=<hex>` HMAC-SHA256 signature over the raw body,
+  compared with `hmac.Equal` (constant-time); fails closed on a blank secret,
+  absent/malformed header, non-`sha256` scheme or mismatch → `401` **before** any
+  retrieval/generation/publish; POST-only (`405` + `Allow`); body capped at
+  `MaxBodyBytes` (1 MiB → `413`). The secret is never logged or echoed; errors
+  carry a generic message, never an internal detail.
+- **`/api/post`**: verify → decode a generic `{"seed": "…"}` body (unknown fields
+  ignored) → retrieve → generate (bilingual EN+RU with the taboo filter internal
+  to the generator) → render → publish **exactly once**; a failure at any stage →
+  `502` with no partial or duplicate post (§XIV). **`/api/webhook`**: verify →
+  `200 {"status":"ok"}` ack; payload handling deferred to B011.
+- **`cmd/api` wiring**: `loadConfig()` reads env, reporting **all** missing
+  variables by name (never a value); `buildHandler()` constructs `prompt.LoadFile`
+  → `filter.New` → `llm.New` → `generate.New` → `retrieval.New(rag.CloudStore
+  factory)` → `telegram.New` → `server.New`, with compile-time interface
+  assertions. Env names: `WEBHOOK_SECRET, RECIPE_FILE, TABOO_TERMS, QDRANT_HOST,
+  QDRANT_API_KEY, QDRANT_COLLECTIONS, EMBED_MODEL, EMBED_DIM, LLM_BASE_URL,
+  LLM_API_KEY, LLM_MODEL, LLM_PATH, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
+  TELEGRAM_BASE_URL, PORT`.
+- **TDD honoured (§II)**: RED first (tests define the contract; `undefined:
+  server.New` build failure), then GREEN (implementation restored,
+  byte-identical); `internal/server` at **89.9%** statement coverage; all edges
+  stubbed, no network.
+- **Verified by TeamLead** (not on trust): fresh, uncached `make check` green —
+  gofmt clean, build/vet ok, golangci-lint **0 issues**, `go test -race ./...`
+  passes; only the intended files; `go.mod`/`go.sum` unchanged (**no new
+  dependency** — stdlib `crypto/hmac`, `crypto/sha256`, `encoding/hex`); no
+  secrets.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — an explicit,
+  **pre-approved** TeamLead/user standing temporary rule, consistent with the
+  B002–B006 deviation, because the repository has no remote and `dev` is a stale
+  legacy tree lacking the restructured tree the task depends on.
+- **Open/deferred**: `vercel.json` + deployment/env-secrets wiring is B008;
+  GitHub release-event payload parsing/seed derivation is B009; cron + Qdrant
+  keep-alive is B010; webhook payload/command handling is B011. **Risks**:
+  `cmd/api` hardcodes the embedding model/dimension
+  (`intfloat/multilingual-e5-small`/384, commented "MUST match `internal/rag`")
+  because `rag`'s defaults are unexported; end-to-end publish idempotency is
+  deferred (a publish timeout is reported `502` and never retried by this code).

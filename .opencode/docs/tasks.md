@@ -56,7 +56,7 @@ identifier.
 
 ## M4 — Vercel server
 
-- [ ] B007 - `cmd/api` server: `/api/post` + `/api/webhook` (HMAC)
+- [X] B007 - `cmd/api` server: `/api/post` + `/api/webhook` (HMAC) — accepted 2026-11-27; new `internal/server` package (HMAC-gated `/api/post` + `/api/webhook` handlers, DI over narrow Retriever/Generator/Publisher interfaces); `cmd/api` rewired to build collaborators from the environment; TDD honoured (RED→GREEN); §XIV/§XV/§XVI/§XVII honoured; no new deps; make check green (internal/server 89.9% coverage)
 - [ ] B008 - `vercel.json` + environment/secrets wiring
 
 ## M5 — Triggers
