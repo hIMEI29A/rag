@@ -3,12 +3,18 @@
 // updates), both gated by HMAC verification of a shared secret before any work
 // is done.
 //
-// The package owns neither retrieval, nor generation, nor publishing: each is
-// injected as a narrow consumer-side interface (Retriever, Generator,
-// Publisher), so a handler can be exercised entirely in memory, without a live
-// Qdrant, inference provider or Telegram endpoint (constitution II). The
-// concrete implementations live in internal/retrieval, internal/generate and
-// internal/telegram and are wired in cmd/api.
+// The package owns neither retrieval, nor generation, nor publishing, nor
+// content filtering: each is injected as a narrow consumer-side interface
+// (Retriever, Generator, Publisher, Checker), so a handler can be exercised
+// entirely in memory, without a live Qdrant, inference provider or Telegram
+// endpoint (constitution II). The concrete implementations live in
+// internal/retrieval, internal/generate, internal/telegram and internal/filter
+// and are wired in cmd/api.
+//
+// /api/post accepts either a generic {"seed"} body or a GitHub release-event
+// payload, selected by the X-GitHub-Event header. A release post derives its
+// seed from the release metadata and prepends a short, content-checked
+// release-info header to the generated post (constitution XVI).
 //
 // Security (constitution: Security Requirements, XV): every request must carry a
 // GitHub-style X-Hub-Signature-256 header whose value is "sha256=" followed by

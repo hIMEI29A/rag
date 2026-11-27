@@ -1,7 +1,10 @@
 // server.go implements the HTTP handlers and the shared inbound contract: it
 // routes /api/post and /api/webhook through an HMAC-SHA256 gate over the raw
 // request body, then orchestrates the injected retriever, generator and
-// publisher for a post, or acknowledges an inbound update.
+// publisher for a post, or acknowledges an inbound update. /api/post accepts
+// either a generic {"seed"} body or a GitHub release-event payload, selected by
+// the X-GitHub-Event header; a release post prepends a content-checked
+// release-info header to the generated post.
 package server
 
 import (
@@ -33,6 +36,14 @@ const (
 	// signaturePrefix is the algorithm prefix of the signature header value.
 	signaturePrefix = "sha256="
 
+	// eventHeader names the GitHub webhook event type; its value selects the
+	// /api/post payload shape.
+	eventHeader = "X-GitHub-Event"
+	// releaseEvent is the eventHeader value for a GitHub release webhook.
+	releaseEvent = "release"
+	// releaseActionPublished is the only release action that produces a post.
+	releaseActionPublished = "published"
+
 	// MaxBodyBytes caps the size of an inbound request body, so a hostile body
 	// cannot exhaust memory. A larger body is rejected with 413.
 	MaxBodyBytes = 1 << 20 // 1 MiB
@@ -60,6 +71,13 @@ type Publisher interface {
 	SendMessage(ctx context.Context, text string) (int, error)
 }
 
+// Checker validates a text segment against the content-safety policy before it
+// is published; a *filter.Filter satisfies it. It is the same policy the
+// generator applies to each generated section (constitution XVI).
+type Checker interface {
+	Check(text string) error
+}
+
 // server holds the injected collaborators and the immutable configuration of
 // the HTTP layer. It is safe for concurrent use once constructed: each request
 // reads only this state and its own request-scoped values.
@@ -68,6 +86,7 @@ type server struct {
 	gen         Generator
 	ret         Retriever
 	pub         Publisher
+	chk         Checker
 	collections []string
 	logger      *slog.Logger
 }
@@ -97,15 +116,16 @@ func WithLogger(l *slog.Logger) Option {
 }
 
 // New builds the HTTP handler serving /api/post and /api/webhook from the given
-// dependencies. A generator, retriever and publisher are required, and at least
-// one collection must be configured; a nil dependency or an empty collection
-// list returns a descriptive error — never a panic — so a misconfigured server
-// fails at construction rather than at the first request.
+// dependencies. A generator, retriever, publisher and content-safety checker
+// are required, and at least one collection must be configured; a nil
+// dependency or an empty collection list returns a descriptive error — never a
+// panic — so a misconfigured server fails at construction rather than at the
+// first request.
 //
 // secret is the shared HMAC key. It may be empty, in which case every request
 // is rejected: the gate fails closed rather than admitting unverified traffic
 // (constitution, Security Requirements).
-func New(secret string, gen Generator, ret Retriever, pub Publisher, opts ...Option) (http.Handler, error) {
+func New(secret string, gen Generator, ret Retriever, pub Publisher, chk Checker, opts ...Option) (http.Handler, error) {
 	if gen == nil {
 		return nil, errors.New("server: generator is required")
 	}
@@ -115,12 +135,16 @@ func New(secret string, gen Generator, ret Retriever, pub Publisher, opts ...Opt
 	if pub == nil {
 		return nil, errors.New("server: publisher is required")
 	}
+	if chk == nil {
+		return nil, errors.New("server: checker is required")
+	}
 
 	s := &server{
 		secret: []byte(secret),
 		gen:    gen,
 		ret:    ret,
 		pub:    pub,
+		chk:    chk,
 		logger: slog.Default(),
 	}
 	for _, opt := range opts {
@@ -144,13 +168,20 @@ func New(secret string, gen Generator, ret Retriever, pub Publisher, opts ...Opt
 	return mux, nil
 }
 
-// handlePost verifies the request, then runs the post pipeline in order: derive
-// the seed, retrieve the grounding context, generate the bilingual post, render
-// it and publish it. A failure at any stage returns an error response and no
-// post is published; a post is never published twice.
+// handlePost verifies the request, then dispatches on the GitHub event type. A
+// release event (X-GitHub-Event: release) takes the release path; every other
+// request is treated as a generic {"seed"} post. Either way the post pipeline
+// runs in order — derive the seed, retrieve the grounding context, generate the
+// bilingual post, render it and publish it — and a failure at any stage returns
+// an error response with no post published; a post is never published twice.
 func (s *server) handlePost(w http.ResponseWriter, r *http.Request) {
 	body, ok := s.accept(w, r)
 	if !ok {
+		return
+	}
+
+	if r.Header.Get(eventHeader) == releaseEvent {
+		s.postRelease(w, r, body)
 		return
 	}
 
@@ -161,8 +192,14 @@ func (s *server) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	s.publish(w, r.Context(), seed, "")
+}
 
+// publish runs the post pipeline for seed: retrieve the grounding context,
+// generate the bilingual post, render it, prepend prefix (empty on the generic
+// path) and publish the result exactly once. A failure at any stage returns an
+// error response and publishes nothing.
+func (s *server) publish(w http.ResponseWriter, ctx context.Context, seed, prefix string) {
 	context, err := s.ret.Retrieve(ctx, seed, s.collections)
 	if err != nil {
 		s.fail(w, ctx, "retrieve", err)
@@ -180,6 +217,9 @@ func (s *server) handlePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, ctx, "render", errors.New("generated post is empty"))
 		return
 	}
+	if prefix != "" {
+		text = prefix + "\n\n" + text
+	}
 
 	id, err := s.pub.SendMessage(ctx, text)
 	if err != nil {
@@ -188,6 +228,45 @@ func (s *server) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, postResponse{Status: "posted", MessageID: id})
+}
+
+// postRelease handles a GitHub release webhook delivered to /api/post. Only a
+// published release produces a post; any other action (created, edited,
+// deleted, prereleased, unpublished, …) is acknowledged with 200 and no work is
+// done. The seed is derived from the release metadata, and a short release-info
+// header built from that metadata is prepended to the generated post after it
+// passes the content-safety checker (constitution XVI). The request has already
+// passed the HMAC gate, so the payload is authenticated — but it is still
+// untrusted data (constitution XVII).
+func (s *server) postRelease(w http.ResponseWriter, r *http.Request, body []byte) {
+	ctx := r.Context()
+
+	event, err := decodeRelease(body)
+	if err != nil {
+		s.logger.WarnContext(ctx, "server: rejecting release event", "err", err)
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if event.Action != releaseActionPublished {
+		writeJSON(w, http.StatusOK, ackResponse{Status: "ok"})
+		return
+	}
+
+	seed := event.seed()
+	if seed == "" {
+		s.logger.WarnContext(ctx, "server: release event has no name or tag")
+		writeError(w, http.StatusBadRequest, "release has no name or tag")
+		return
+	}
+
+	header := releaseHeader(event)
+	if err := s.chk.Check(header); err != nil {
+		s.fail(w, ctx, "release header filter", err)
+		return
+	}
+
+	s.publish(w, ctx, seed, header)
 }
 
 // handleWebhook verifies the request and acknowledges an inbound update. The
@@ -280,8 +359,9 @@ func readBody(r *http.Request) ([]byte, error) {
 	return body, nil
 }
 
-// postRequest is the JSON body of a /api/post request. GitHub release-event
-// parsing is a later task (B009); a generic seed is enough here.
+// postRequest is the JSON body of a generic /api/post request. A GitHub
+// release-event payload is handled separately, selected by the X-GitHub-Event
+// header (see postRelease).
 type postRequest struct {
 	Seed string `json:"seed"`
 }
@@ -298,6 +378,85 @@ func decodeSeed(body []byte) (string, error) {
 		return "", errors.New("server: seed is empty")
 	}
 	return seed, nil
+}
+
+// releasePayload is the subset of a GitHub release webhook payload the server
+// reads. Unknown fields are ignored, so the payload can grow without breaking
+// the handler. It is untrusted input (constitution XVII).
+type releasePayload struct {
+	// Action is the release action; only "published" produces a post.
+	Action string `json:"action"`
+	// Repository carries the full name of the repository.
+	Repository struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+	// Release carries the release metadata used for the seed and the header.
+	Release struct {
+		TagName string `json:"tag_name"`
+		Name    string `json:"name"`
+		HTMLURL string `json:"html_url"`
+	} `json:"release"`
+}
+
+// decodeRelease parses a GitHub release webhook body.
+func decodeRelease(body []byte) (releasePayload, error) {
+	var event releasePayload
+	if err := json.Unmarshal(body, &event); err != nil {
+		return releasePayload{}, fmt.Errorf("server: decode release event: %w", err)
+	}
+	return event, nil
+}
+
+// seed returns the post seed: the release name when non-blank, otherwise the
+// tag name, trimmed. It returns "" when both are blank.
+func (e releasePayload) seed() string {
+	if name := strings.TrimSpace(e.Release.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(e.Release.TagName)
+}
+
+// releaseHeader renders the release-info header prepended to a release-event
+// post. It is built from the release's structured metadata only — the
+// repository full name, the release name and tag, and the html_url — never the
+// release body/notes. Blank fields are omitted; the surviving lines are joined
+// with newlines:
+//
+//	Release: <repository full_name>
+//	<release name> (<tag_name>)
+//	<release html_url>
+//
+// The name/tag line renders as "name (tag)", or as whichever of the two is
+// present. The header alone is checked against the content-safety policy before
+// it is published (constitution XVI); the generated sections are filtered
+// inside the generator, so the combined text is covered by the two checks.
+func releaseHeader(e releasePayload) string {
+	var lines []string
+	if fullName := strings.TrimSpace(e.Repository.FullName); fullName != "" {
+		lines = append(lines, "Release: "+fullName)
+	}
+	if label := releaseLabel(e.Release.Name, e.Release.TagName); label != "" {
+		lines = append(lines, label)
+	}
+	if url := strings.TrimSpace(e.Release.HTMLURL); url != "" {
+		lines = append(lines, url)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// releaseLabel combines the release name and tag into one line: "name (tag)",
+// or just the one that is present. It returns "" when both are blank.
+func releaseLabel(name, tag string) string {
+	name = strings.TrimSpace(name)
+	tag = strings.TrimSpace(tag)
+	switch {
+	case name != "" && tag != "":
+		return name + " (" + tag + ")"
+	case name != "":
+		return name
+	default:
+		return tag
+	}
 }
 
 // postResponse is the success body of /api/post.

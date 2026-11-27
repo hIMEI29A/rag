@@ -1,6 +1,7 @@
 // Command api is the Vercel Go server for the Telegram publishing bot. It
-// exposes /api/post (generate + publish a bilingual post) and /api/webhook
-// (inbound updates), both gated by an HMAC signature over the request body.
+// exposes /api/post (generate + publish a bilingual post, from either a generic
+// seed or a GitHub release event) and /api/webhook (inbound updates), both
+// gated by an HMAC signature over the request body.
 //
 // This binary is a thin wiring layer: it reads configuration from the
 // environment, constructs the shared internal/ collaborators (retrieval, prompt
@@ -81,6 +82,7 @@ var (
 	_ server.Retriever   = (*retrieval.Retriever)(nil)
 	_ server.Generator   = (*generate.Generator)(nil)
 	_ server.Publisher   = (*telegram.Client)(nil)
+	_ server.Checker     = (*filter.Filter)(nil)
 	_ retrieval.Searcher = (*rag.CloudStore)(nil)
 )
 
@@ -269,7 +271,7 @@ func buildHandler(cfg *config, logger *slog.Logger) (http.Handler, error) {
 		return nil, fmt.Errorf("build telegram client: %w", err)
 	}
 
-	return server.New(cfg.secret, gen, retriever, publisher,
+	return server.New(cfg.secret, gen, retriever, publisher, checker,
 		server.WithCollections(cfg.collections...),
 		server.WithLogger(logger),
 	)

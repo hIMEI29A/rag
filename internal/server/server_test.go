@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +29,8 @@ import (
 const (
 	testSecret     = "[REDACTED:credential:0000728bf10c]"
 	signatureField = "X-Hub-Signature-256"
+	eventField     = "X-GitHub-Event"
+	releaseEvent   = "release"
 )
 
 // samplePost is a fully rendered bilingual post the generator stub returns.
@@ -145,11 +148,46 @@ func (s *stubPublisher) callCount() int {
 	return s.calls
 }
 
+// stubChecker is a scripted server.Checker. The zero value accepts every
+// segment and records the texts it was asked to check.
+type stubChecker struct {
+	mu    sync.Mutex
+	calls int
+	texts []string
+	err   error
+}
+
+func (s *stubChecker) Check(text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.calls++
+	s.texts = append(s.texts, text)
+	return s.err
+}
+
+func (s *stubChecker) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// last returns the text of the most recent Check call, or "" when none ran.
+func (s *stubChecker) last() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.texts) == 0 {
+		return ""
+	}
+	return s.texts[len(s.texts)-1]
+}
+
 // harness bundles the stubs and the handler under test.
 type harness struct {
 	gen *stubGenerator
 	ret *stubRetriever
 	pub *stubPublisher
+	chk *stubChecker
 	h   http.Handler
 }
 
@@ -160,9 +198,10 @@ func newHarness(t *testing.T, secret string) *harness {
 		gen: &stubGenerator{post: samplePost()},
 		ret: &stubRetriever{results: sampleContext()},
 		pub: &stubPublisher{id: 42},
+		chk: &stubChecker{},
 	}
 
-	handler, err := server.New(secret, h.gen, h.ret, h.pub,
+	handler, err := server.New(secret, h.gen, h.ret, h.pub, h.chk,
 		server.WithCollections("tech", "prose"))
 	if err != nil {
 		t.Fatalf("server.New() error = %v, want nil", err)
@@ -174,13 +213,30 @@ func newHarness(t *testing.T, secret string) *harness {
 // do sends one request with an optional signature header and returns the
 // recorder.
 func (h *harness) do(method, path, body, signature string) *httptest.ResponseRecorder {
+	return h.doEvent(method, path, body, signature, "")
+}
+
+// doEvent sends one request with an optional signature and an optional
+// X-GitHub-Event header and returns the recorder.
+func (h *harness) doEvent(method, path, body, signature, event string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if signature != "" {
 		req.Header.Set(signatureField, signature)
 	}
+	if event != "" {
+		req.Header.Set(eventField, event)
+	}
 	rec := httptest.NewRecorder()
 	h.h.ServeHTTP(rec, req)
 	return rec
+}
+
+// releaseBody renders a minimal GitHub release webhook payload.
+func releaseBody(action, fullName, name, tag, url, notes string) string {
+	return fmt.Sprintf(
+		`{"action":%q,"repository":{"full_name":%q},"release":{"name":%q,"tag_name":%q,"html_url":%q,"body":%q}}`,
+		action, fullName, name, tag, url, notes,
+	)
 }
 
 // decodeError returns the "error" field of a JSON error response.
@@ -202,6 +258,7 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	gen := &stubGenerator{}
 	ret := &stubRetriever{}
 	pub := &stubPublisher{}
+	chk := &stubChecker{}
 
 	cases := []struct {
 		name string
@@ -209,19 +266,21 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 		gen  server.Generator
 		ret  server.Retriever
 		pub  server.Publisher
+		chk  server.Checker
 	}{
-		{name: "nil generator", gen: nil, ret: ret, pub: pub, opts: []server.Option{server.WithCollections("tech")}},
-		{name: "nil retriever", gen: gen, ret: nil, pub: pub, opts: []server.Option{server.WithCollections("tech")}},
-		{name: "nil publisher", gen: gen, ret: ret, pub: nil, opts: []server.Option{server.WithCollections("tech")}},
-		{name: "no collections", gen: gen, ret: ret, pub: pub},
-		{name: "blank collection names", gen: gen, ret: ret, pub: pub, opts: []server.Option{server.WithCollections(" ", "")}},
+		{name: "nil generator", gen: nil, ret: ret, pub: pub, chk: chk, opts: []server.Option{server.WithCollections("tech")}},
+		{name: "nil retriever", gen: gen, ret: nil, pub: pub, chk: chk, opts: []server.Option{server.WithCollections("tech")}},
+		{name: "nil publisher", gen: gen, ret: ret, pub: nil, chk: chk, opts: []server.Option{server.WithCollections("tech")}},
+		{name: "nil checker", gen: gen, ret: ret, pub: pub, chk: nil, opts: []server.Option{server.WithCollections("tech")}},
+		{name: "no collections", gen: gen, ret: ret, pub: pub, chk: chk},
+		{name: "blank collection names", gen: gen, ret: ret, pub: pub, chk: chk, opts: []server.Option{server.WithCollections(" ", "")}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := server.New(testSecret, tc.gen, tc.ret, tc.pub, tc.opts...); err == nil {
+			if _, err := server.New(testSecret, tc.gen, tc.ret, tc.pub, tc.chk, tc.opts...); err == nil {
 				t.Fatal("server.New() error = nil, want a descriptive error")
 			}
 		})
@@ -270,6 +329,237 @@ func TestPostHappyPath(t *testing.T) {
 	}
 	if len(h.gen.context) != 1 {
 		t.Errorf("generator context = %#v, want the retrieved results", h.gen.context)
+	}
+}
+
+func TestPostReleaseEventHappyPath(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testSecret)
+
+	const (
+		fullName = "hIMEI29A/rag"
+		name     = "Foundations"
+		tag      = "v1.0.0"
+		url      = "https://github.com/hIMEI29A/rag/releases/tag/v1.0.0"
+		notes    = "RELEASE-BODY-SENTINEL"
+	)
+	body := releaseBody("published", fullName, name, tag, url, notes)
+
+	rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var resp struct {
+		Status    string `json:"status"`
+		MessageID int    `json:"message_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("response body %q is not JSON: %v", rec.Body.String(), err)
+	}
+	if resp.Status != "posted" {
+		t.Errorf("status field = %q, want %q", resp.Status, "posted")
+	}
+	if resp.MessageID != 42 {
+		t.Errorf("message_id = %d, want 42", resp.MessageID)
+	}
+
+	// The seed is the release name (the first non-blank of name and tag).
+	if h.ret.query != name {
+		t.Errorf("retriever query = %q, want %q", h.ret.query, name)
+	}
+	if h.gen.seed != name {
+		t.Errorf("generator seed = %q, want %q", h.gen.seed, name)
+	}
+
+	// The published text is the release-info header, one blank line, then the
+	// rendered post.
+	header := "Release: " + fullName + "\n" + name + " (" + tag + ")\n" + url
+	if want := header + "\n\n" + samplePost().Render(); h.pub.text != want {
+		t.Errorf("published text = %q, want %q", h.pub.text, want)
+	}
+	if got := h.pub.callCount(); got != 1 {
+		t.Errorf("publisher calls = %d, want 1 (never duplicated)", got)
+	}
+
+	// The header is built from structured metadata only: the release body is
+	// never published.
+	if strings.Contains(h.pub.text, notes) {
+		t.Errorf("published text leaks the release body: %q", h.pub.text)
+	}
+
+	// The header is covered by the content-safety checker.
+	if got := h.chk.callCount(); got != 1 {
+		t.Fatalf("checker calls = %d, want 1", got)
+	}
+	if got := h.chk.last(); got != header {
+		t.Errorf("checked text = %q, want the release header %q", got, header)
+	}
+}
+
+func TestPostReleaseEventSeedFallsBackToTag(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testSecret)
+	body := releaseBody("published", "owner/repo", "   ", "v2.0.0", "https://example.test/r", "")
+
+	rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if h.gen.seed != "v2.0.0" {
+		t.Errorf("generator seed = %q, want %q", h.gen.seed, "v2.0.0")
+	}
+	if h.ret.query != "v2.0.0" {
+		t.Errorf("retriever query = %q, want %q", h.ret.query, "v2.0.0")
+	}
+}
+
+func TestPostReleaseEventNonPublishedActionAcknowledged(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []string{"created", "edited", "deleted", "prereleased", "unpublished"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, testSecret)
+			body := releaseBody(action, "owner/repo", "Name", "v1.0.0", "https://example.test/r", "")
+
+			rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+			}
+
+			var resp struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("response body %q is not JSON: %v", rec.Body.String(), err)
+			}
+			if resp.Status != "ok" {
+				t.Errorf("status field = %q, want %q", resp.Status, "ok")
+			}
+
+			if got := h.ret.callCount(); got != 0 {
+				t.Errorf("retriever calls = %d, want 0 (only a published release posts)", got)
+			}
+			if got := h.gen.callCount(); got != 0 {
+				t.Errorf("generator calls = %d, want 0 (only a published release posts)", got)
+			}
+			if got := h.pub.callCount(); got != 0 {
+				t.Errorf("publisher calls = %d, want 0 (only a published release posts)", got)
+			}
+		})
+	}
+}
+
+func TestPostReleaseEventBlankNameAndTagRejected(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testSecret)
+	body := releaseBody("published", "owner/repo", "   ", "   ", "https://example.test/r", "")
+
+	rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (body %q)", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	if got := h.ret.callCount(); got != 0 {
+		t.Errorf("retriever calls = %d, want 0", got)
+	}
+	if got := h.gen.callCount(); got != 0 {
+		t.Errorf("generator calls = %d, want 0", got)
+	}
+	if got := h.pub.callCount(); got != 0 {
+		t.Errorf("publisher calls = %d, want 0", got)
+	}
+}
+
+func TestPostReleaseEventHeaderFiltered(t *testing.T) {
+	t.Parallel()
+
+	const filterDetail = "filter: text contains a forbidden term"
+
+	h := newHarness(t, testSecret)
+	h.chk.err = errors.New(filterDetail)
+	body := releaseBody("published", "owner/repo", "Name", "v1.0.0", "https://example.test/r", "")
+
+	rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+	}
+	if got := h.pub.callCount(); got != 0 {
+		t.Errorf("publisher calls = %d, want 0 (a rejected header is never published)", got)
+	}
+	if got := h.gen.callCount(); got != 0 {
+		t.Errorf("generator calls = %d, want 0 (the header is checked first)", got)
+	}
+	if got := h.ret.callCount(); got != 0 {
+		t.Errorf("retriever calls = %d, want 0 (the header is checked first)", got)
+	}
+	if strings.Contains(rec.Body.String(), filterDetail) {
+		t.Errorf("error response leaks the filter detail: %q", rec.Body.String())
+	}
+}
+
+func TestPostNonReleaseEventUsesGenericPath(t *testing.T) {
+	t.Parallel()
+
+	for _, event := range []string{"", "push", "issues"} {
+		t.Run("event="+event, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, testSecret)
+			body := `{"seed":"rivers"}`
+
+			rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), event)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+			}
+			if want := samplePost().Render(); h.pub.text != want {
+				t.Errorf("published text = %q, want %q (no release header on the generic path)", h.pub.text, want)
+			}
+			if h.gen.seed != "rivers" {
+				t.Errorf("generator seed = %q, want %q", h.gen.seed, "rivers")
+			}
+			if got := h.chk.callCount(); got != 0 {
+				t.Errorf("checker calls = %d, want 0 (the generic path is unchanged)", got)
+			}
+		})
+	}
+}
+
+func TestPostReleaseEventGatePrecedesParsing(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testSecret)
+	body := `{"action":` // malformed on purpose
+
+	// No signature: the HMAC gate rejects before the release payload is parsed.
+	rec := h.doEvent(http.MethodPost, "/api/post", body, "", releaseEvent)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := h.pub.callCount(); got != 0 {
+		t.Errorf("publisher calls = %d, want 0", got)
+	}
+}
+
+func TestPostReleaseEventMalformedBodyRejected(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testSecret)
+	body := `{"action":`
+
+	rec := h.doEvent(http.MethodPost, "/api/post", body, sign(testSecret, body), releaseEvent)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (body %q)", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	if got := h.ret.callCount(); got != 0 {
+		t.Errorf("retriever calls = %d, want 0", got)
+	}
+	if got := h.pub.callCount(); got != 0 {
+		t.Errorf("publisher calls = %d, want 0", got)
 	}
 }
 
