@@ -14,7 +14,11 @@ import (
 	"github.com/sevigo/goframe/vectorstores"
 )
 
-func searchSimilar(
+// SearchSimilar embeds query through the store (Qdrant Cloud Inference) and
+// returns the top-K most similar chunks. A non-positive limit defaults to 5; an
+// empty query is an error. Optional opts are passed through to the store as
+// metadata filters.
+func SearchSimilar(
 	ctx context.Context,
 	store vectorstores.VectorStore,
 	query string,

@@ -8,19 +8,21 @@ replacement for the old HuggingFace + code-repo-indexer version.
 ## Layout
 
 - Multi-component repo (module `github.com/hIMEI29A/rag`, Go 1.27):
-  - `cmd/rag` — the collection creator CLI (thin entry point; calls
-    `rag.Main`).
+  - `cmd/rag` — the collection creator CLI entry point (`main.go`): command
+    dispatch, flag parsing, usage text and every environment read. It is a thin
+    wiring layer over `internal/rag`.
   - `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`, `/api/cron`);
     `/api/cron` is the daily cron trigger that keeps the Qdrant cluster alive.
-  - `internal/rag` — the shared core: `main.go` — CLI dispatch + env wiring.
-    `ingest.go` — walk/extract/chunk/upsert. `extract.go` — `.txt/.md/.epub/.fb2/.pdf`
-    → text. `chunk.go` — structure-aware chunker.
-    `qdrant_cloud.go` — the Qdrant REST store backed by Qdrant Cloud Inference
-    (it embeds server-side and stores the chunk text in the payload). `vstore.go`
-    — store factory used by the CLI. `qdrant_util.go` — raw Qdrant REST helpers
+  - `internal/rag` — the reusable core library (reads no process environment):
+    `doc.go` — package documentation. `ingest.go` — walk/extract/chunk/upsert.
+    `extract.go` — `.txt/.md/.epub/.fb2/.pdf` → text. `chunk.go` —
+    structure-aware chunker. `qdrant_cloud.go` — the Qdrant REST store backed by
+    Qdrant Cloud Inference (it embeds server-side and stores the chunk text in
+    the payload) and the `DefaultEmbedModel`/`DefaultEmbedDim` constants.
+    `vstore.go` — store factory. `qdrant_util.go` — raw Qdrant REST helpers
     (delete points by `source`, drop collection). `tokenizer.go` — heuristic
-    tokenizer used only for chunk sizing. `search.go` — query path. `usage.go` —
-    help text.
+    tokenizer used only for chunk sizing. `search.go` — query path. `ping.go` —
+    keep-alive pinger for the serverless bot.
   - `internal/retrieval` — multi-collection query layer (same similarity query
     per configured collection; top-K chunks per collection).
   - `internal/prompt` — the generation recipe (`recipe.go`: JSON loader +

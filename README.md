@@ -10,11 +10,13 @@ service, no llama.cpp, and no paid API.
 
 ## Layout
 
-- `cmd/rag` — the collection creator CLI (`ingest`, `search`).
+- `cmd/rag` — the collection creator CLI entry point (`ingest`, `search`):
+  command dispatch, flag parsing, usage text and all environment wiring.
 - `cmd/api` — the Vercel Go server (`/api/post`, `/api/webhook`); placeholders
   until the publishing bot tasks land.
-- `internal/rag` — the shared core (extraction, chunking, the Qdrant Cloud
-  Inference store, CLI dispatch).
+- `internal/rag` — the reusable core library (extraction, chunking, the ingest
+  pipeline, the Qdrant Cloud Inference store, the tokenizer, the keep-alive
+  pinger); it reads no process environment.
 - `internal/retrieval` — the multi-collection retrieval layer (query each
   configured collection, return top-K chunks per collection).
 - `internal/prompt` — the generation recipe (loader) and prompt assembler

@@ -29,22 +29,42 @@ import (
 	"github.com/sevigo/goframe/vectorstores"
 )
 
-type ingestOptions struct {
-	Paths         []string
-	Collection    string
-	DocType       string // "" = infer from the file type
-	Replace       bool
-	BatchSize     int
-	ChunkTokens   int
+// IngestOptions configures IngestPaths. It carries the Qdrant REST endpoint
+// used for the per-source --replace deletion because the library reads no
+// process environment: the caller supplies the values.
+type IngestOptions struct {
+	// Paths are the files and directories to ingest.
+	Paths []string
+	// Collection is the Qdrant collection to write into.
+	Collection string
+	// DocType overrides the inferred doc_type for every file; "" infers it.
+	DocType string
+	// Replace deletes each source's existing points before re-adding them.
+	Replace bool
+	// BatchSize is the number of documents per upsert batch.
+	BatchSize int
+	// ChunkTokens is the maximum chunk size in tokens.
+	ChunkTokens int
+	// OverlapTokens is the overlap between consecutive chunks in tokens.
 	OverlapTokens int
+	// QdrantBaseURL is the Qdrant REST base URL used to delete a source's old
+	// points; it is required only when Replace is set.
+	QdrantBaseURL string
+	// QdrantAPIKey authenticates the delete request; it may be empty.
+	QdrantAPIKey string
 }
 
-func ingestPaths(
+// IngestPaths walks opts.Paths, extracts and chunks each supported file and
+// upserts the chunks into opts.Collection through store. With opts.Replace it
+// deletes each source's prior points first (via opts.QdrantBaseURL and
+// opts.QdrantAPIKey) so shrinking a file leaves no stale chunks. Unreadable or
+// empty files are logged and skipped; a store failure aborts the ingest.
+func IngestPaths(
 	ctx context.Context,
 	store VectorStore,
 	logger *slog.Logger,
 	tok *heuristicTokenizer,
-	opts ingestOptions,
+	opts IngestOptions,
 ) error {
 	files, err := collectFiles(opts.Paths)
 	if err != nil {
@@ -95,7 +115,7 @@ func ingestPaths(
 		}
 
 		if opts.Replace {
-			if err := deletePointsBySource(ctx, qdrantBaseURL, qdrantAPIKey, opts.Collection, source); err != nil {
+			if err := deletePointsBySource(ctx, opts.QdrantBaseURL, opts.QdrantAPIKey, opts.Collection, source); err != nil {
 				logger.Warn("delete old points failed", "path", source, "err", err)
 			}
 		}

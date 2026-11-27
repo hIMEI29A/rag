@@ -2,12 +2,9 @@ package rag
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,12 +58,12 @@ func TestSplitTextByTokensTinyRatio(t *testing.T) {
 func TestSearchSimilarValidation(t *testing.T) {
 	store := &stubStore{}
 
-	if _, err := searchSimilar(context.Background(), store, "", 5); err == nil {
+	if _, err := SearchSimilar(context.Background(), store, "", 5); err == nil {
 		t.Error("expected an error for an empty query")
 	}
 
 	// A non-positive limit is normalised to the default of 5.
-	if _, err := searchSimilar(context.Background(), store, "q", 0); err != nil {
+	if _, err := SearchSimilar(context.Background(), store, "q", 0); err != nil {
 		t.Fatal(err)
 	}
 	calls := store.calls()
@@ -78,7 +75,7 @@ func TestSearchSimilarValidation(t *testing.T) {
 // --- vstore.go gaps --------------------------------------------------------
 
 func TestNewVectorStore(t *testing.T) {
-	store, err := NewVectorStore("lib", discardLogger(), defaultEmbedModel, defaultEmbedDim, url.URL{Scheme: "http", Host: "127.0.0.1:6333"}, "key")
+	store, err := NewVectorStore("lib", discardLogger(), DefaultEmbedModel, DefaultEmbedDim, url.URL{Scheme: "http", Host: "127.0.0.1:6333"}, "key")
 	if err != nil || store == nil {
 		t.Fatalf("NewVectorStore = %v, %v", store, err)
 	}
@@ -98,18 +95,15 @@ func TestIngestPathsDeleteFailureContinues(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	preserveQdrantGlobals(t)
-	qdrantBaseURL = srv.URL
-	qdrantAPIKey = ""
-
 	store := &stubStore{}
-	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       true,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	})
 	if err != nil {
 		t.Fatalf("a failed delete must not abort ingest: %v", err)
@@ -138,81 +132,6 @@ func TestExtractEPUBMissingSpineFile(t *testing.T) {
 	}
 	if doc.Text != "" {
 		t.Errorf("missing spine file must be skipped, got text %q", doc.Text)
-	}
-}
-
-// --- main.go gaps ----------------------------------------------------------
-
-func TestCmdIngestFlagError(t *testing.T) {
-	captureOutput(t, func() {
-		if err := cmdIngest(context.Background(), discardLogger(), url.URL{}, []string{"--nope"}); err == nil {
-			t.Error("expected a flag parsing error")
-		}
-	})
-}
-
-func TestCmdSearchFlagError(t *testing.T) {
-	_, stderr := captureOutput(t, func() {
-		if err := cmdSearch(context.Background(), url.URL{}, []string{"--nope", "q"}); err == nil {
-			t.Error("expected a flag parsing error")
-		}
-	})
-	if !strings.Contains(stderr, "flag provided but not defined") {
-		t.Errorf("stderr = %q", stderr)
-	}
-}
-
-func TestCmdIngestStoreError(t *testing.T) {
-	dir := t.TempDir()
-	swapStore(t, nil, errBoom)
-
-	err := cmdIngest(context.Background(), discardLogger(), url.URL{Host: "127.0.0.1:6334"}, []string{dir})
-	if err == nil || !strings.Contains(err.Error(), "init qdrant store") {
-		t.Fatalf("err = %v, want store init error", err)
-	}
-}
-
-func TestMainFunction(t *testing.T) {
-	origArgs := os.Args
-	origEnv := os.Environ()
-	defer func() {
-		os.Args = origArgs
-		os.Clearenv()
-		for _, kv := range origEnv {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				_ = os.Setenv(k, v)
-			}
-		}
-	}()
-
-	// "help" takes the success path through run and returns without exiting;
-	// main must not call os.Exit for it.
-	os.Args = []string{"rag", "help"}
-	out, _ := captureOutput(t, func() { Main() })
-	if !strings.Contains(out, "USAGE") {
-		t.Errorf("main(help) stdout = %q, want usage", out)
-	}
-}
-
-// TestMainExitsOnError re-execs the test binary so main's os.Exit(1) failure
-// path can be exercised without terminating the test process.
-func TestMainExitsOnError(t *testing.T) {
-	if os.Getenv("RAG_MAIN_EXIT_HELPER") == "1" {
-		_ = os.Setenv("QDRANT_HOST", "")
-		os.Args = []string{"rag", "search", "q"}
-		Main()
-		return
-	}
-
-	cmd := exec.Command(os.Args[0], "-test.run=TestMainExitsOnError")
-	cmd.Env = append(os.Environ(), "RAG_MAIN_EXIT_HELPER=1")
-	err := cmd.Run()
-	if err == nil {
-		t.Fatal("expected main to exit non-zero")
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-		t.Fatalf("exit = %v, want code 1", err)
 	}
 }
 
@@ -270,7 +189,7 @@ func TestExtractFB2MissingFile(t *testing.T) {
 // --- ingest.go: collect error and author metadata --------------------------
 
 func TestIngestPathsCollectFilesError(t *testing.T) {
-	err := ingestPaths(context.Background(), &stubStore{}, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	err := IngestPaths(context.Background(), &stubStore{}, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:      []string{filepath.Join(t.TempDir(), "does-not-exist")},
 		Collection: "lib",
 	})
@@ -291,16 +210,16 @@ func TestIngestPathsAuthorMetadata(t *testing.T) {
 </FictionBook>`)
 
 	srv, _ := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	if err := ingestPaths(context.Background(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	if err := IngestPaths(context.Background(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       true,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -310,17 +229,5 @@ func TestIngestPathsAuthorMetadata(t *testing.T) {
 	}
 	if docs[0].Metadata["author"] != "Ada Lovelace" {
 		t.Errorf("author = %v, want Ada Lovelace", docs[0].Metadata["author"])
-	}
-}
-
-// --- main.go: unparsable QDRANT_HOST ---------------------------------------
-
-func TestRunBadQdrantURL(t *testing.T) {
-	// A raw "%zz" escape makes url.Parse fail after the scheme is prefixed.
-	t.Setenv("QDRANT_HOST", "host/%zz")
-
-	err := run(discardLogger(), []string{"search", "q"})
-	if err == nil || !strings.Contains(err.Error(), "parse QDRANT_HOST") {
-		t.Fatalf("err = %v, want parse QDRANT_HOST", err)
 	}
 }

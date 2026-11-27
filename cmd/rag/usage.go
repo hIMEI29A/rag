@@ -1,4 +1,6 @@
-package rag
+// usage.go holds the CLI's help text. It is printed by `rag help` (and by the
+// no-argument and unknown-command paths) to stdout.
+package main
 
 const usageText = `rag — ingest and search a personal library with Qdrant
 

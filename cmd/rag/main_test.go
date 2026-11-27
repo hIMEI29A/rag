@@ -1,12 +1,12 @@
-package rag
+package main
 
 import (
 	"context"
+	"errors"
 	"flag"
-	"io"
-	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,58 +14,6 @@ import (
 	"github.com/sevigo/goframe/schema"
 	"github.com/sevigo/goframe/vectorstores"
 )
-
-// swapStore replaces the package-level store constructor with a fixed result
-// for the duration of a test.
-func swapStore(t *testing.T, st VectorStore, err error) {
-	t.Helper()
-	prev := openVectorStore
-	openVectorStore = func(string, *slog.Logger, string, int, url.URL, string) (VectorStore, error) {
-		return st, err
-	}
-	t.Cleanup(func() { openVectorStore = prev })
-}
-
-// preserveQdrantGlobals restores the package-level Qdrant globals afterwards.
-func preserveQdrantGlobals(t *testing.T) {
-	t.Helper()
-	prevURL, prevKey := qdrantBaseURL, qdrantAPIKey
-	t.Cleanup(func() { qdrantBaseURL, qdrantAPIKey = prevURL, prevKey })
-}
-
-func captureStdout(t *testing.T, f func()) string {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	defer func() { os.Stdout = old }()
-
-	f()
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	return string(out)
-}
-
-// captureOutput captures both stdout and stderr, which is useful for commands
-// that write flag usage to stderr.
-func captureOutput(t *testing.T, f func()) (string, string) {
-	t.Helper()
-	oldOut, oldErr := os.Stdout, os.Stderr
-	rOut, wOut, _ := os.Pipe()
-	rErr, wErr, _ := os.Pipe()
-	os.Stdout, os.Stderr = wOut, wErr
-	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
-
-	f()
-	_ = wOut.Close()
-	_ = wErr.Close()
-	bOut, _ := io.ReadAll(rOut)
-	bErr, _ := io.ReadAll(rErr)
-	return string(bOut), string(bErr)
-}
 
 func TestNormalizeQdrantURL(t *testing.T) {
 	cases := map[string]string{
@@ -362,5 +310,95 @@ func TestCmdSearchSearchError(t *testing.T) {
 	err := cmdSearch(context.Background(), url.URL{Host: "127.0.0.1:6334"}, []string{"q"})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want boom", err)
+	}
+}
+
+// TestCmdIngestFlagError exercises the ingest flag-parse error path, which
+// writes flag usage to stderr.
+func TestCmdIngestFlagError(t *testing.T) {
+	captureOutput(t, func() {
+		if err := cmdIngest(context.Background(), discardLogger(), url.URL{}, []string{"--nope"}); err == nil {
+			t.Error("expected a flag parsing error")
+		}
+	})
+}
+
+// TestCmdSearchFlagError exercises the search flag-parse error path.
+func TestCmdSearchFlagError(t *testing.T) {
+	_, stderr := captureOutput(t, func() {
+		if err := cmdSearch(context.Background(), url.URL{}, []string{"--nope", "q"}); err == nil {
+			t.Error("expected a flag parsing error")
+		}
+	})
+	if !strings.Contains(stderr, "flag provided but not defined") {
+		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+// TestCmdIngestStoreError exercises the ingest store-initialisation error path.
+func TestCmdIngestStoreError(t *testing.T) {
+	dir := t.TempDir()
+	swapStore(t, nil, errBoom)
+
+	err := cmdIngest(context.Background(), discardLogger(), url.URL{Host: "127.0.0.1:6334"}, []string{dir})
+	if err == nil || !strings.Contains(err.Error(), "init qdrant store") {
+		t.Fatalf("err = %v, want store init error", err)
+	}
+}
+
+// TestMainFunction drives main's success path (help prints usage and returns
+// without exiting).
+func TestMainFunction(t *testing.T) {
+	origArgs := os.Args
+	origEnv := os.Environ()
+	defer func() {
+		os.Args = origArgs
+		os.Clearenv()
+		for _, kv := range origEnv {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				_ = os.Setenv(k, v)
+			}
+		}
+	}()
+
+	// "help" takes the success path through run and returns without exiting;
+	// main must not call os.Exit for it.
+	os.Args = []string{"rag", "help"}
+	out, _ := captureOutput(t, func() { main() })
+	if !strings.Contains(out, "USAGE") {
+		t.Errorf("main(help) stdout = %q, want usage", out)
+	}
+}
+
+// TestMainExitsOnError re-execs the test binary so main's os.Exit(1) failure
+// path can be exercised without terminating the test process.
+func TestMainExitsOnError(t *testing.T) {
+	if os.Getenv("RAG_MAIN_EXIT_HELPER") == "1" {
+		_ = os.Setenv("QDRANT_HOST", "")
+		os.Args = []string{"rag", "search", "q"}
+		main()
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=TestMainExitsOnError")
+	cmd.Env = append(os.Environ(), "RAG_MAIN_EXIT_HELPER=1")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected main to exit non-zero")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("exit = %v, want code 1", err)
+	}
+}
+
+// TestRunBadQdrantURL exercises run's QDRANT_HOST parse error path.
+func TestRunBadQdrantURL(t *testing.T) {
+	// A raw "%zz" escape makes url.Parse fail after the scheme is prefixed.
+	t.Setenv("QDRANT_HOST", "host/%zz")
+
+	err := run(discardLogger(), []string{"search", "q"})
+	if err == nil || !strings.Contains(err.Error(), "parse QDRANT_HOST") {
+		t.Fatalf("err = %v, want parse QDRANT_HOST", err)
 	}
 }

@@ -33,11 +33,11 @@ import (
 )
 
 const (
-	// defaultEmbedModel is the free, multilingual (EN+RU) Qdrant Cloud Inference
-	// model. The collection dimension MUST match this model.
-	defaultEmbedModel = "intfloat/multilingual-e5-small"
-	// defaultEmbedDim is the output dimension of defaultEmbedModel.
-	defaultEmbedDim = 384
+	// DefaultEmbedModel is the free, multilingual (EN+RU) Qdrant Cloud
+	// Inference model. The collection dimension MUST match this model.
+	DefaultEmbedModel = "intfloat/multilingual-e5-small"
+	// DefaultEmbedDim is the output dimension of DefaultEmbedModel.
+	DefaultEmbedDim = 384
 	// contentPayloadKey is the payload field that holds the chunk text. It is
 	// separate from the metadata so retrieved documents carry their body.
 	contentPayloadKey = "content"

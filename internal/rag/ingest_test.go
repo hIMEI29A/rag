@@ -134,29 +134,22 @@ func newDeleteCounter(t *testing.T) (*httptest.Server, *int32) {
 	return srv, &n
 }
 
-func setQdrantGlobals(t *testing.T, baseURL string) {
-	t.Helper()
-	prevURL, prevKey := qdrantBaseURL, qdrantAPIKey
-	qdrantBaseURL, qdrantAPIKey = baseURL, ""
-	t.Cleanup(func() { qdrantBaseURL, qdrantAPIKey = prevURL, prevKey })
-}
-
 func TestIngestPaths(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.md"), "# A\n\nsome content here.")
 	writeFile(t, filepath.Join(dir, "b.md"), "# B\n\nmore content here.")
 
 	srv, deletes := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       true,
 		BatchSize:     1,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,16 +182,16 @@ func TestIngestPathsDocTypeOverride(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.md"), "content")
 
 	srv, _ := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
-		Paths:       []string{dir},
-		Collection:  "lib",
-		DocType:     "book",
-		Replace:     false,
-		BatchSize:   8,
-		ChunkTokens: 64,
+	err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
+		Paths:         []string{dir},
+		Collection:    "lib",
+		DocType:       "book",
+		Replace:       false,
+		BatchSize:     8,
+		ChunkTokens:   64,
+		QdrantBaseURL: srv.URL,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -215,16 +208,16 @@ func TestIngestPathsNoReplaceSkipsDelete(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.md"), "content")
 
 	srv, deletes := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	if err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	if err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       false,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,16 +233,16 @@ func TestIngestPathsSkipsUnreadableAndEmpty(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "empty.md"), "   ")       // no extractable text
 
 	srv, _ := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	if err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	if err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       true,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,12 +261,12 @@ func TestIngestPathsSkipsUnreadableAndEmpty(t *testing.T) {
 func TestIngestPathsNoSupportedFiles(t *testing.T) {
 	dir := t.TempDir() // empty
 	srv, _ := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{}
-	if err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
-		Paths:      []string{dir},
-		Collection: "lib",
+	if err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
+		Paths:         []string{dir},
+		Collection:    "lib",
+		QdrantBaseURL: srv.URL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,16 +280,16 @@ func TestIngestPathsEnsureCollectionErrorAbortsBeforeDelete(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.md"), "content")
 
 	srv, deletes := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{ensureErr: errBoom}
-	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       true,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	})
 	if err == nil || !strings.Contains(err.Error(), "prepare collection") {
 		t.Fatalf("err = %v, want a collection-preparation error", err)
@@ -314,16 +307,16 @@ func TestIngestPathsStoreError(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.md"), "content")
 
 	srv, _ := newDeleteCounter(t)
-	setQdrantGlobals(t, srv.URL)
 
 	store := &stubStore{addErr: errBoom}
-	err := ingestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), ingestOptions{
+	err := IngestPaths(t.Context(), store, discardLogger(), NewHeuristicTokenizer(4.0), IngestOptions{
 		Paths:         []string{dir},
 		Collection:    "lib",
 		Replace:       false,
 		BatchSize:     8,
 		ChunkTokens:   64,
 		OverlapTokens: 8,
+		QdrantBaseURL: srv.URL,
 	})
 	if err == nil || !strings.Contains(err.Error(), "index") {
 		t.Fatalf("err = %v, want an index error", err)

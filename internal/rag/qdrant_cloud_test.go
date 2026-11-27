@@ -31,7 +31,7 @@ type fakeQdrant struct {
 	mu sync.Mutex
 
 	exists bool
-	dim    int  // vector size of an existing collection; 0 means defaultEmbedDim
+	dim    int  // vector size of an existing collection; 0 means DefaultEmbedDim
 	named  bool // report named vectors instead of one unnamed vector
 	points []map[string]any
 	reqs   []fqReq
@@ -124,7 +124,7 @@ func (f *fakeQdrant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // by default, or a named-vector map when named is set.
 func fakeVectors(dim int, named bool) map[string]any {
 	if dim == 0 {
-		dim = defaultEmbedDim
+		dim = DefaultEmbedDim
 	}
 	if named {
 		return map[string]any{"text": map[string]any{"size": dim, "distance": "Cosine"}}
@@ -170,7 +170,7 @@ func writeJSONResponse(w http.ResponseWriter, status int, body any) {
 
 func newTestCloudStore(t *testing.T, f *fakeQdrant, u *url.URL) *CloudStore {
 	t.Helper()
-	s, err := NewCloudStore("lib", defaultEmbedModel, defaultEmbedDim, *u, "secret", discardLogger())
+	s, err := NewCloudStore("lib", DefaultEmbedModel, DefaultEmbedDim, *u, "secret", discardLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,13 +179,13 @@ func newTestCloudStore(t *testing.T, f *fakeQdrant, u *url.URL) *CloudStore {
 
 func TestNewCloudStoreValidation(t *testing.T) {
 	u := url.URL{Scheme: "http", Host: "127.0.0.1:6333"}
-	if _, err := NewCloudStore("", defaultEmbedModel, defaultEmbedDim, u, "", discardLogger()); err == nil {
+	if _, err := NewCloudStore("", DefaultEmbedModel, DefaultEmbedDim, u, "", discardLogger()); err == nil {
 		t.Error("expected an error for an empty collection name")
 	}
-	if _, err := NewCloudStore("lib", "", defaultEmbedDim, u, "", discardLogger()); err == nil {
+	if _, err := NewCloudStore("lib", "", DefaultEmbedDim, u, "", discardLogger()); err == nil {
 		t.Error("expected an error for an empty model")
 	}
-	if _, err := NewCloudStore("lib", defaultEmbedModel, 0, u, "", discardLogger()); err == nil {
+	if _, err := NewCloudStore("lib", DefaultEmbedModel, 0, u, "", discardLogger()); err == nil {
 		t.Error("expected an error for a non-positive dimension")
 	}
 }
@@ -217,8 +217,8 @@ func TestCloudStoreUpsertUsesInferenceAndStoresText(t *testing.T) {
 	if vectors["distance"] != "Cosine" {
 		t.Errorf("distance = %v, want Cosine", vectors["distance"])
 	}
-	if vectors["size"] != float64(defaultEmbedDim) {
-		t.Errorf("size = %v, want %d", vectors["size"], defaultEmbedDim)
+	if vectors["size"] != float64(DefaultEmbedDim) {
+		t.Errorf("size = %v, want %d", vectors["size"], DefaultEmbedDim)
 	}
 
 	// The upsert carries a server-side inference document and the chunk text in
@@ -245,8 +245,8 @@ func TestCloudStoreUpsertUsesInferenceAndStoresText(t *testing.T) {
 	if vector["text"] != "hello world chunk" {
 		t.Errorf("inference text = %v, want the chunk text", vector["text"])
 	}
-	if vector["model"] != defaultEmbedModel {
-		t.Errorf("inference model = %v, want %s", vector["model"], defaultEmbedModel)
+	if vector["model"] != DefaultEmbedModel {
+		t.Errorf("inference model = %v, want %s", vector["model"], DefaultEmbedModel)
 	}
 	payload := point["payload"].(map[string]any)
 	if payload["content"] != "hello world chunk" {
@@ -503,7 +503,7 @@ func TestCloudStoreSimilaritySearch(t *testing.T) {
 		t.Fatalf("no query request; requests = %+v", f.requests())
 	}
 	q := search.Body["query"].(map[string]any)
-	if q["text"] != "how to configure" || q["model"] != defaultEmbedModel {
+	if q["text"] != "how to configure" || q["model"] != DefaultEmbedModel {
 		t.Errorf("query = %#v", q)
 	}
 	if search.Body["limit"] != float64(5) {
