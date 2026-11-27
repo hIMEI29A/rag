@@ -77,4 +77,4 @@ identifier.
 
 ## Refactors
 
-- [ ] T005 - Move the rag CLI entry point (Main, dispatch, env wiring) out of internal/rag into cmd/rag
+- [X] T005 - Move the rag CLI entry point (Main, dispatch, env wiring) out of internal/rag into cmd/rag — accepted 2026-11-27; `cmd/rag` now owns `main`/dispatch/flag parsing/usage text/all env wiring and `internal/rag` is a pure library that reads no process environment; library API opened up (`IngestOptions`/`IngestPaths`/`SearchSimilar` exported; the Qdrant delete endpoint threaded through `IngestOptions.QdrantBaseURL`/`QdrantAPIKey`; `DefaultEmbedModel`/`DefaultEmbedDim` exported); CLI tests moved to `cmd/rag` with package-private scaffolding (no new package); TDD honoured (RED→GREEN); `make check` green (`cmd/rag` 100.0%, `internal/rag` 92.4%); no new deps; `cmd/api` untouched; committed `50bd023`

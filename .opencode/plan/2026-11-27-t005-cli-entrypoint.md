@@ -3,6 +3,7 @@
 Date: 2026-11-27
 Task: T005 (Refactors)
 Branch: `feature/library-ingest` (used temporarily at the user's request)
+Status: accepted 2026-11-27; plan committed 8b0ae8d, implementation committed 50bd023.
 
 ## Context
 
