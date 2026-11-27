@@ -48,6 +48,33 @@ const (
 	readHeaderTimeout = 10 * time.Second
 )
 
+// requiredEnvVars and optionalEnvVars are the server's environment-variable
+// contract. requiredEnvVars is the single source of truth for the variables
+// loadConfig requires, in the order they are reported when missing;
+// optionalEnvVars names the variables that have a default. Only names live
+// here — never values. A test keeps both in sync with .env.example.
+var requiredEnvVars = []string{
+	"WEBHOOK_SECRET",
+	"RECIPE_FILE",
+	"QDRANT_HOST",
+	"LLM_BASE_URL",
+	"LLM_API_KEY",
+	"LLM_MODEL",
+	"TELEGRAM_BOT_TOKEN",
+	"TELEGRAM_CHAT_ID",
+	"TABOO_TERMS",
+	"QDRANT_COLLECTIONS",
+}
+
+var optionalEnvVars = []string{
+	"PORT",
+	"EMBED_MODEL",
+	"EMBED_DIM",
+	"QDRANT_API_KEY",
+	"LLM_PATH",
+	"TELEGRAM_BASE_URL",
+}
+
 // The concrete collaborators satisfy the narrow consumer-side interfaces, so a
 // change to any of them is a compile error here rather than a runtime surprise.
 var (
@@ -154,31 +181,7 @@ func loadConfig() (*config, error) {
 		telegramBaseURL: os.Getenv("TELEGRAM_BASE_URL"),
 	}
 
-	var missing []string
-	for _, req := range []struct {
-		name  string
-		value string
-	}{
-		{"WEBHOOK_SECRET", cfg.secret},
-		{"RECIPE_FILE", cfg.recipeFile},
-		{"QDRANT_HOST", os.Getenv("QDRANT_HOST")},
-		{"LLM_BASE_URL", cfg.llmBaseURL},
-		{"LLM_API_KEY", cfg.llmAPIKey},
-		{"LLM_MODEL", cfg.llmModel},
-		{"TELEGRAM_BOT_TOKEN", cfg.telegramToken},
-		{"TELEGRAM_CHAT_ID", cfg.telegramChatID},
-	} {
-		if strings.TrimSpace(req.value) == "" {
-			missing = append(missing, req.name)
-		}
-	}
-	if len(cfg.tabooTerms) == 0 {
-		missing = append(missing, "TABOO_TERMS")
-	}
-	if len(cfg.collections) == 0 {
-		missing = append(missing, "QDRANT_COLLECTIONS")
-	}
-	if len(missing) > 0 {
+	if missing := missingEnv(cfg); len(missing) > 0 {
 		return nil, fmt.Errorf("config: missing required environment variables: %s", strings.Join(missing, ", "))
 	}
 
@@ -189,6 +192,30 @@ func loadConfig() (*config, error) {
 	cfg.qdrantURL = qdrantURL
 
 	return cfg, nil
+}
+
+// missingEnv returns the required variables whose effective value is blank,
+// preserving the order of requiredEnvVars. The two list-valued variables are
+// checked through their parsed form — a value made only of separators counts as
+// unset — while every other variable is read straight from the environment. It
+// returns names only, never values.
+func missingEnv(cfg *config) []string {
+	var missing []string
+	for _, name := range requiredEnvVars {
+		var set bool
+		switch name {
+		case "TABOO_TERMS":
+			set = len(cfg.tabooTerms) > 0
+		case "QDRANT_COLLECTIONS":
+			set = len(cfg.collections) > 0
+		default:
+			set = strings.TrimSpace(os.Getenv(name)) != ""
+		}
+		if !set {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 // buildHandler constructs the HTTP handler and every collaborator it needs from

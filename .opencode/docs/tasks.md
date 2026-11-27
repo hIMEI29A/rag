@@ -57,7 +57,7 @@ identifier.
 ## M4 — Vercel server
 
 - [X] B007 - `cmd/api` server: `/api/post` + `/api/webhook` (HMAC) — accepted 2026-11-27; new `internal/server` package (HMAC-gated `/api/post` + `/api/webhook` handlers, DI over narrow Retriever/Generator/Publisher interfaces); `cmd/api` rewired to build collaborators from the environment; TDD honoured (RED→GREEN); §XIV/§XV/§XVI/§XVII honoured; no new deps; make check green (internal/server 89.9% coverage)
-- [ ] B008 - `vercel.json` + environment/secrets wiring
+- [X] B008 - `vercel.json` + environment/secrets wiring — accepted 2026-11-27; repo-root `vercel.json` reduced to the documented Go framework preset (framework `go` only; the preset auto-detects the root `go.mod` + `cmd/api/main.go` entrypoint — no legacy `builds`/`routes`, no cron) + committed placeholder-only `.env.example` (16 vars) + centralized env contract in `cmd/api` (`requiredEnvVars`/`optionalEnvVars` + `missingEnv`, behaviour-preserving); TDD honoured (RED→GREEN); make check green (cmd/api coverage); no new deps; §XV honoured (no secrets)
 
 ## M5 — Triggers
 

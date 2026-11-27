@@ -24,24 +24,10 @@ const validRecipe = `{
   "task_template": "Write an essay about {{.Seed}}."
 }`
 
-// requiredEnv lists every environment variable loadConfig requires.
-var requiredEnv = []string{
-	"WEBHOOK_SECRET",
-	"RECIPE_FILE",
-	"TABOO_TERMS",
-	"QDRANT_HOST",
-	"QDRANT_COLLECTIONS",
-	"LLM_BASE_URL",
-	"LLM_API_KEY",
-	"LLM_MODEL",
-	"TELEGRAM_BOT_TOKEN",
-	"TELEGRAM_CHAT_ID",
-}
-
 // clearRequiredEnv blanks every required variable for the current test.
 func clearRequiredEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range requiredEnv {
+	for _, key := range requiredEnvVars {
 		t.Setenv(key, "")
 	}
 }
@@ -53,7 +39,7 @@ func TestLoadConfigRequiresVariables(t *testing.T) {
 	if err == nil {
 		t.Fatal("loadConfig() error = nil, want an error naming the missing variables")
 	}
-	for _, key := range requiredEnv {
+	for _, key := range requiredEnvVars {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("error %q does not name the missing variable %q", err, key)
 		}

@@ -660,10 +660,65 @@ Accepted `B007` by TeamLead (independently verified). Executed by Coder.
   **pre-approved** TeamLead/user standing temporary rule, consistent with the
   B002–B006 deviation, because the repository has no remote and `dev` is a stale
   legacy tree lacking the restructured tree the task depends on.
-- **Open/deferred**: `vercel.json` + deployment/env-secrets wiring is B008;
-  GitHub release-event payload parsing/seed derivation is B009; cron + Qdrant
-  keep-alive is B010; webhook payload/command handling is B011. **Risks**:
+- **Open/deferred**: `vercel.json` + deployment/env-secrets wiring (B008) is now
+  **done** (see the B008 appendix); the remaining deferred items are B009
+  (GitHub release-event webhook) and B010 (cron + Qdrant keep-alive); webhook
+  payload/command handling is B011. **Risks**:
   `cmd/api` hardcodes the embedding model/dimension
   (`intfloat/multilingual-e5-small`/384, commented "MUST match `internal/rag`")
   because `rag`'s defaults are unexported; end-to-end publish idempotency is
   deferred (a publish timeout is reported `502` and never retried by this code).
+
+## Appendix — B008 acceptance (2026-11-27)
+
+Accepted `B008` by TeamLead (independently verified). Executed by Coder.
+
+- **`vercel.json`** (repo root): reduced to the minimal documented Vercel Go preset
+  form — only `$schema` and `framework: "go"`. The Go Framework Preset auto-detects
+  the root `go.mod` and the `cmd/api/main.go` entrypoint (which listens on `PORT`),
+  so the preset alone is the documented configuration. The legacy `builds`/
+  `@vercel/go` Builders properties and the `routes` array were removed (they are
+  absent from the current `vercel.json` reference and are unnecessary — the Go
+  server serves `/api/post` and `/api/webhook` itself). No `crons` (deferred to
+  B010). Valid JSON.
+- **`.env.example`** (repo root, new): documents all 16 environment variables
+  (10 required + 6 optional) with non-secret placeholders; committed (not
+  gitignored); `.env` stays untracked.
+- **Env contract centralized** in `cmd/api/main.go`: package-level
+  `requiredEnvVars` and `optionalEnvVars` name slices; `loadConfig` now delegates
+  the missing-variable check to a new `missingEnv(cfg)` helper. Behaviour and the
+  exact single error message are preserved (same names, same order, names only,
+  never values). `cmd/api/main_test.go` dropped its duplicate local list and uses
+  `requiredEnvVars`.
+- **Tests (`cmd/api/env_contract_test.go`, new)**: drift guard
+  `TestEnvExampleMatchesContract` (the `.env.example` key set must equal the
+  declared required ∪ optional names), `TestRequiredEnvVarsSanity`, and
+  `TestVercelConfig` (asserts `vercel.json` is valid JSON, `framework == "go"`, and
+  the **absence** of `builds`/`routes`/`crons`, plus that the `cmd/api/main.go`
+  entrypoint exists on disk). TDD honoured
+  (§II): RED = build failure on undefined `requiredEnvVars`/`optionalEnvVars`,
+  then GREEN.
+- **Verified by TeamLead** (not on trust): fresh `make check` green — gofmt clean,
+  build/vet ok, golangci-lint **0 issues**, `go test -race` all ok (`cmd/api`
+  64.9%); uncached `go test -count=1 ./cmd/api` passes; only the intended files
+  changed (`cmd/api/main.go`, `cmd/api/main_test.go` modified; `.env.example`,
+  `cmd/api/env_contract_test.go`, `vercel.json` new); `go.mod`/`go.sum` unchanged
+  (**no new dependency**); `.env` untracked; no secrets in the diff (§XV).
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — the standing, explicit,
+  pre-approved TeamLead/user temporary rule (repository has no remote; `dev` is a
+  stale legacy tree), consistent with the B002–B007 deviation.
+- **Open/deferred / risks**: the documented framework-preset `vercel.json` shape is
+  pinned by `TestVercelConfig` but has not been validated against a live
+  `vercel build` / preview deploy (network egress was blocked during the docs
+  review) — a preview deploy is advisable before the first real deploy. Next:
+  `B009` (GitHub release-event webhook, `internal/server`), then `B010` (Vercel
+  cron daily post + Qdrant keep-alive).
+- **`vercel.json` corrected after docs review (2026-11-27)**: the initial config
+  used the legacy `builds`/`@vercel/go`/`routes` shape; checking it against the
+  vendored Vercel docs (`.opencode/docs/vercel2.md` Go runtime,
+  `.opencode/docs/vercel1.md` property reference — neither documents `builds`, and
+  the Go preset auto-detects `cmd/api/main.go`) showed the config should be the
+  framework preset alone. Reworked by Coder, re-verified by TeamLead (`make check`
+  green; `TestVercelConfig` now fails if `builds`/`routes`/`crons` are
+  reintroduced). Not yet committed at the time of this record.
