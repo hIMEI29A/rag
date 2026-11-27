@@ -824,3 +824,32 @@ Reviewed B010's open risks with the user; the decisions below are recorded here 
 - **Cron 503 logging: yes.** The two `/api/cron` 503 paths in `internal/server/server.go` (no pinger configured / no seeds configured) currently return silently. A `slog` warning/error carrying a `missing=pinger|seeds` attribute (no secrets) makes a misconfigured cron diagnosable in logs. Registered as `B014` (TDD per §II).
 - **Metrics for keep-alive failures: no dedicated provider.** Budget-zero rules out a paid metrics backend; Vercel Hobby offers logs/traces, not custom counters. The keep-alive failure is already logged; standardise the log event and rely on log-based alerting, verified in `T003`.
 - **Hobby duration: 300 s.** With Fluid Compute the Hobby default and maximum is 300 s (Go runtime; `.opencode/docs/vercel4.md` / `vercel5.md`). Cron invocations are function invocations, so 300 s applies. `T003` must verify the deployed `timeout` via `vercel inspect <deployment> --json` and measure the pipeline wall time; set `maxDuration` only if a legacy lower value is observed.
+
+## Appendix — B014 acceptance (2026-11-27)
+
+Accepted `B014` by TeamLead (independently verified). Executed by Coder.
+
+- **Scope**: `internal/server` (`server.go`, `server_test.go`). No new dependency.
+- **Change**: the two previously-silent `/api/cron` 503 misconfiguration paths in
+  `handleCron` — no pinger configured and no seeds configured — now each emit a
+  `s.logger.WarnContext(...)` with a `missing` attribute of `"pinger"` / `"seeds"`,
+  so a misconfigured cron is diagnosable in logs. The HTTP response is unchanged
+  (503, "cron is not configured"); only the literal `pinger`/`seeds` is logged —
+  no secret, no request data.
+- **TDD honoured (§II)**: RED first (both new tests failed with "no … log entry
+  captured"), then GREEN. A `captureHandler` (`slog.Handler` recording level,
+  message and attrs in memory) is injected via `WithLogger`; the cron harness was
+  split into `newCronHarness` (unchanged) and `newCronHarnessWithLogger`.
+- **Verified by TeamLead (not on trust)**: `make check` green — gofmt clean,
+  build/vet ok, golangci-lint 0 issues, `go test -race` all pass
+  (`internal/server` 96.0%); both new tests pass uncached
+  (`go test -race -count=1`); only the two intended files changed; `go.mod`/
+  `go.sum` unchanged; no secret/debug leakage.
+- **Committed** `e69cab1` (code). A separate docs commit records this acceptance.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — the standing, explicit,
+  pre-approved TeamLead/user temporary rule (repository has no remote; `dev` is a
+  stale legacy tree), consistent with the B002–B010 deviation.
+- **Open/deferred**: no metrics/alerting for keep-alive failures (budget-zero;
+  log-based only) — verified in `T003`. Next: `T003` (end-to-end validation +
+  observability).
