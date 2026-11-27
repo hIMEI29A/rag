@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -875,6 +876,13 @@ type cronHarness struct {
 // leaves the cron endpoint unconfigured; a nil clock leaves the default clock.
 func newCronHarness(t *testing.T, secret, cronSecret string, seeds []string, pinger *stubPinger, now func() time.Time) *cronHarness {
 	t.Helper()
+	return newCronHarnessWithLogger(t, secret, cronSecret, seeds, pinger, now, nil)
+}
+
+// newCronHarnessWithLogger is newCronHarness with an explicit logger, so a test
+// can capture the server's diagnostics; a nil logger leaves the server default.
+func newCronHarnessWithLogger(t *testing.T, secret, cronSecret string, seeds []string, pinger *stubPinger, now func() time.Time, logger *slog.Logger) *cronHarness {
+	t.Helper()
 
 	h := &cronHarness{
 		gen:  &stubGenerator{post: samplePost()},
@@ -888,6 +896,9 @@ func newCronHarness(t *testing.T, secret, cronSecret string, seeds []string, pin
 		server.WithCollections("tech", "prose"),
 		server.WithCronSecret(cronSecret),
 		server.WithCronSeeds(seeds...),
+	}
+	if logger != nil {
+		opts = append(opts, server.WithLogger(logger))
 	}
 	if pinger != nil {
 		opts = append(opts, server.WithPinger(pinger))
@@ -1150,6 +1161,106 @@ func TestCronNoSeeds(t *testing.T) {
 		if got := h.pub.callCount(); got != 0 {
 			t.Errorf("seeds %v: publisher calls = %d, want 0", seeds, got)
 		}
+	}
+}
+
+// capturedRecord is one log entry: its level, message and stringified attrs.
+type capturedRecord struct {
+	level slog.Level
+	msg   string
+	attrs map[string]string
+}
+
+// captureHandler is a slog.Handler that records every entry in memory, so a test
+// can assert on the server's diagnostics without touching stderr.
+type captureHandler struct {
+	mu      sync.Mutex
+	records []capturedRecord
+}
+
+func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
+	rec := capturedRecord{level: r.Level, msg: r.Message, attrs: make(map[string]string, r.NumAttrs())}
+	r.Attrs(func(a slog.Attr) bool {
+		rec.attrs[a.Key] = a.Value.String()
+		return true
+	})
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, rec)
+	return nil
+}
+
+func (h *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureHandler) WithGroup(string) slog.Handler      { return h }
+
+// find returns the first captured record whose message equals msg.
+func (h *captureHandler) find(msg string) (capturedRecord, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, rec := range h.records {
+		if rec.msg == msg {
+			return rec, true
+		}
+	}
+	return capturedRecord{}, false
+}
+
+func TestCronNoPingerLogsMissingPinger(t *testing.T) {
+	t.Parallel()
+
+	const (
+		hmacSecret = "hmac-secret"
+		cronSecret = "cron-secret"
+	)
+
+	capture := &captureHandler{}
+	h := newCronHarnessWithLogger(t, hmacSecret, cronSecret, []string{"rivers"}, nil, nil, slog.New(capture))
+
+	rec := h.doCron(http.MethodGet, "Bearer "+cronSecret)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusServiceUnavailable, rec.Body.String())
+	}
+
+	entry, ok := capture.find("server: cron is not configured")
+	if !ok {
+		t.Fatal("no \"server: cron is not configured\" log entry captured for the no-pinger path")
+	}
+	if entry.level != slog.LevelWarn {
+		t.Errorf("level = %v, want %v", entry.level, slog.LevelWarn)
+	}
+	if got := entry.attrs["missing"]; got != "pinger" {
+		t.Errorf("missing = %q, want %q", got, "pinger")
+	}
+}
+
+func TestCronNoSeedsLogsMissingSeeds(t *testing.T) {
+	t.Parallel()
+
+	const (
+		hmacSecret = "hmac-secret"
+		cronSecret = "cron-secret"
+	)
+
+	capture := &captureHandler{}
+	h := newCronHarnessWithLogger(t, hmacSecret, cronSecret, nil, &stubPinger{}, nil, slog.New(capture))
+
+	rec := h.doCron(http.MethodGet, "Bearer "+cronSecret)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusServiceUnavailable, rec.Body.String())
+	}
+
+	entry, ok := capture.find("server: cron is not configured")
+	if !ok {
+		t.Fatal("no \"server: cron is not configured\" log entry captured for the no-seeds path")
+	}
+	if entry.level != slog.LevelWarn {
+		t.Errorf("level = %v, want %v", entry.level, slog.LevelWarn)
+	}
+	if got := entry.attrs["missing"]; got != "seeds" {
+		t.Errorf("missing = %q, want %q", got, "seeds")
 	}
 }
 

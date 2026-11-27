@@ -377,6 +377,7 @@ func (s *server) handleCron(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.pinger == nil {
+		s.logger.WarnContext(r.Context(), "server: cron is not configured", "missing", "pinger")
 		writeError(w, http.StatusServiceUnavailable, "cron is not configured")
 		return
 	}
@@ -388,6 +389,7 @@ func (s *server) handleCron(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(s.seeds) == 0 {
+		s.logger.WarnContext(r.Context(), "server: cron is not configured", "missing", "seeds")
 		writeError(w, http.StatusServiceUnavailable, "cron is not configured")
 		return
 	}
