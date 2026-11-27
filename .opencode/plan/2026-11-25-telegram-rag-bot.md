@@ -722,3 +722,46 @@ Accepted `B008` by TeamLead (independently verified). Executed by Coder.
   framework preset alone. Reworked by Coder, re-verified by TeamLead (`make check`
   green; `TestVercelConfig` now fails if `builds`/`routes`/`crons` are
   reintroduced). Not yet committed at the time of this record.
+
+## Appendix — B009 acceptance (2026-11-27)
+
+Accepted `B009` by TeamLead (independently verified). Executed by Coder.
+
+- **Scope**: `internal/server` (`server.go`, `doc.go`, `server_test.go`) +
+  `cmd/api/main.go` wiring. No new dependency.
+- **`/api/post` now accepts two payload shapes**, selected by the
+  `X-GitHub-Event` header after the existing HMAC gate: a GitHub `release` event,
+  or the unchanged generic `{"seed"}` body. A new unexported `releasePayload`
+  parses the minimal subset (`action`, `repository.full_name`,
+  `release.tag_name`/`name`/`html_url`); unknown fields ignored. Only
+  `action == "published"` posts — any other action
+  (created/edited/deleted/prereleased/unpublished) is acknowledged `200` with no
+  collaborator call; blank name AND tag → `400`.
+- **Seed**: first non-blank of `release.name`, `release.tag_name`.
+- **Release-info header**: built from structured metadata only (repo full name,
+  release name/tag, `html_url`) — the release body/notes is never parsed or
+  published; format `Release: <repo>\n<name> (<tag>)\n<url>`. It is prepended to
+  the rendered post after passing the content-safety checker (constitution §XVI).
+- **§XVI/§XVII**: a new required `Checker` interface (`Check(text string) error`)
+  was injected into `internal/server` and wired from the existing `*filter.Filter`
+  in `cmd/api` (`_ server.Checker = (*filter.Filter)(nil)`); `New` fails closed on
+  a nil checker. The release header is checked **alone** (the EN/RU sections are
+  filtered inside the generator, so the combined text is covered by both). The
+  release payload is authenticated by HMAC but still treated as untrusted data.
+- **TDD honoured (§II)**: RED captured first (build failure on `undefined:
+  server.Checker`), then GREEN; all edges stubbed, no network.
+- **Verified by TeamLead (not on trust)**: fresh uncached `make check` green —
+  gofmt clean, build/vet ok, golangci-lint 0 issues, `go test -race ./...` passes;
+  `internal/server` 92.3% coverage; targeted release tests all pass; only the four
+  intended files; `go.mod`/`go.sum` unchanged; no secret/debug leakage in the
+  diff.
+- **Committed** `ed11c2f` (code). A separate docs commit records this acceptance.
+- **Branch note (deviation)**: executed on the existing branch
+  `feature/library-ingest` (not a new per-task branch) — the standing, explicit,
+  pre-approved TeamLead/user temporary rule (repository has no remote; `dev` is a
+  stale legacy tree), consistent with the B002–B008 deviation.
+- **Open/deferred / risks**: GitHub also emits a `released` action when a
+  pre-release is promoted to a release — this handler posts only on `published` (a
+  candidate follow-up). Dedup/idempotency of repeated GitHub deliveries is deferred
+  (serverless; a redelivered `published` event would post again). Next: `B010`
+  (Vercel cron daily post + Qdrant keep-alive).

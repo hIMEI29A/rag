@@ -61,7 +61,7 @@ identifier.
 
 ## M5 — Triggers
 
-- [ ] B009 - GitHub webhook release-event handling
+- [X] B009 - GitHub webhook release-event handling — accepted 2026-11-27; `/api/post` now handles a GitHub `release` webhook (X-GitHub-Event) in addition to the generic `{"seed"}` body; only the `published` action posts; seed from release metadata; a content-checked release-info header is prepended; new required `Checker` dep; TDD honoured; make check green (internal/server 92.3%); committed `ed11c2f`
 - [ ] B010 - Vercel cron daily post + Qdrant keep-alive
 
 ## M6 — End-to-end validation
