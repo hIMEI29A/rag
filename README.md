@@ -103,7 +103,7 @@ The remedy is a different `--collection` name (a fresh collection at the right
 dimension), or a re-ingest into a new collection after pointing
 `EMBED_MODEL`/`EMBED_DIM` at the model that matches the existing vectors.
 
-## Generation recipe
+## Gineration recipe
 
 Generation style is data, not code: a **recipe** is a JSON document describing
 the persona, the content-safety rules, the output shape, and the task. Tuning
